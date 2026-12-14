@@ -1,9 +1,16 @@
 package com.paab.app.data.local.dao
 
+import android.content.ContentResolver
+import android.net.Uri
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.paab.app.PaabApplication
+import com.paab.app.data.audiobook.AudioMetadataExtractor
+import com.paab.app.data.audiobook.AudiobookStorageScanner
+import com.paab.app.data.audiobook.DocumentItem
+import com.paab.app.data.audiobook.DocumentTreeHelper
+import com.paab.app.data.audiobook.ExtractedAudioMetadata
 import com.paab.app.data.local.PaabDatabase
 import com.paab.app.data.local.entity.AudiobookEntity
 import com.paab.app.data.local.entity.AudiobookTrackEntity
@@ -138,5 +145,53 @@ class AudiobookDaoIntegrationTest {
         audiobookDao.deleteEmptyAudiobookPlaylistItems()
         assertEquals(false, playlistDao.isAudiobookInPlaylist(bookId))
         assertEquals(listOf(track2), audiobookDao.getAllTracksForAudiobook(bookId).map { it.id })
+    }
+
+    @Test
+    fun rescan_preservesCurrentTrackIdAndClearsWhenDeletedInRealSqlite() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<PaabApplication>()
+        val children = mutableMapOf<String, List<DocumentItem>>(
+            "root" to listOf(DocumentItem("book_dir", "Book", "vnd.android.document/directory", 0L, isDirectory = true)),
+            "book_dir" to listOf(
+                DocumentItem("t1", "01.mp3", "audio/mpeg", 100L, isDirectory = false, lastModified = 10L),
+                DocumentItem("t2", "02.mp3", "audio/mpeg", 200L, isDirectory = false, lastModified = 20L)
+            )
+        )
+        val scanner = AudiobookStorageScanner(
+            context = context,
+            audiobookDao = audiobookDao,
+            metadataExtractor = object : AudioMetadataExtractor {
+                override fun extract(uri: Uri, includePicture: Boolean): ExtractedAudioMetadata =
+                    ExtractedAudioMetadata(durationSeconds = 120L, artist = "Author")
+            },
+            database = database
+        ).apply {
+            treeHelper = object : DocumentTreeHelper {
+                override fun getTreeDocumentId(treeUri: Uri): String = "root"
+                override fun queryChildren(contentResolver: ContentResolver, treeUri: Uri, parentDocId: String): List<DocumentItem> =
+                    children[parentDocId].orEmpty()
+                override fun buildDocumentUri(treeUri: Uri, docId: String): Uri = Uri.parse("content://tree/$docId")
+            }
+        }
+
+        val treeUri = Uri.parse("content://tree/root")
+        scanner.scanFolder(treeUri)
+        val book = audiobookDao.getAllAudiobooks().single()
+        val track2 = audiobookDao.getAllTracksForAudiobook(book.id).first { it.trackNumber == 2 }
+        audiobookDao.saveTrackPlaybackState(book.id, track2.id, positionMs = 35_000L, isListened = false, updatedAtMs = 999L)
+
+        // Rescan with both tracks -> freshBook & freshTracks preserve currentTrackId, position, and timestamp
+        scanner.scanFolder(treeUri)
+        assertEquals(track2.id, audiobookDao.getAudiobookById(book.id)?.currentTrackId)
+        val afterRescanTrack2 = audiobookDao.getTrackById(track2.id)
+        assertEquals(35_000L, afterRescanTrack2?.playbackPositionMs)
+        assertEquals(999L, afterRescanTrack2?.lastUpdatedMs)
+
+        // Delete active track2 from storage and rescan -> currentTrackId is cleared in real Room DB
+        children["book_dir"] = listOf(
+            DocumentItem("t1", "01.mp3", "audio/mpeg", 100L, isDirectory = false, lastModified = 10L)
+        )
+        scanner.scanFolder(treeUri)
+        assertNull(audiobookDao.getAudiobookById(book.id)?.currentTrackId)
     }
 }

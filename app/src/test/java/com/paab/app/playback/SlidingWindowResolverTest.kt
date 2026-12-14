@@ -314,6 +314,62 @@ class SlidingWindowResolverTest {
         assertEquals(201L, current.track.id)
     }
 
+    @Test
+    fun resolveWindow_audiobookOnFinalChapterWithEarlierUnlistened_returnsEarlierUnlistenedAsNext() {
+        val t1 = createTrack(101L, 10L, "Ch 1", trackNumber = 1, isListened = false)
+        val t2 = createTrack(102L, 10L, "Ch 2", trackNumber = 2, isListened = false)
+        val abk = createAudiobookItem(
+            audiobookId = 10L,
+            title = "Wrap Book",
+            position = 0,
+            tracks = listOf(t1, t2),
+            currentTrack = t2
+        )
+        val ep = createEpisodeItem(99L, "Next Episode", position = 1)
+
+        val window = SlidingWindowResolver.resolveWindow(
+            queue = listOf(abk, ep),
+            preferredTrackId = 102L
+        )
+
+        assertNotNull(window.current)
+        assertEquals(102L, (window.current as PlaybackTrack.AudiobookChapterTrack).track.id)
+        assertNotNull(window.next)
+        assertTrue(window.next is PlaybackTrack.AudiobookChapterTrack)
+        assertEquals(101L, (window.next as PlaybackTrack.AudiobookChapterTrack).track.id)
+    }
+
+    @Test
+    fun resolveWindow_audiobookUnlistenedFollowedByListened_skipsListenedChapter() {
+        val t1 = createTrack(101L, 10L, "Ch 1", trackNumber = 1, isListened = false)
+        val t2 = createTrack(102L, 10L, "Ch 2", trackNumber = 2, isListened = true)
+        val t3 = createTrack(103L, 10L, "Ch 3", trackNumber = 3, isListened = false)
+        val abk = createAudiobookItem(
+            audiobookId = 10L,
+            title = "Skip Listened Book",
+            position = 0,
+            tracks = listOf(t1, t2, t3),
+            currentTrack = t1
+        )
+
+        val windowToT3 = SlidingWindowResolver.resolveWindow(queue = listOf(abk), preferredTrackId = 101L)
+        assertEquals(101L, (windowToT3.current as PlaybackTrack.AudiobookChapterTrack).track.id)
+        assertEquals(103L, (windowToT3.next as PlaybackTrack.AudiobookChapterTrack).track.id)
+
+        // When only Ch 1 is unlistened and Ch 2/3 are listened, next advances to next queue item
+        val abkEnd = createAudiobookItem(
+            audiobookId = 10L,
+            title = "End Book",
+            position = 0,
+            tracks = listOf(t1, t2, t3.copy(isListened = true)),
+            currentTrack = t1
+        )
+        val ep = createEpisodeItem(99L, "Next Episode", position = 1)
+        val windowToEp = SlidingWindowResolver.resolveWindow(queue = listOf(abkEnd, ep), preferredTrackId = 101L)
+        assertEquals(101L, (windowToEp.current as PlaybackTrack.AudiobookChapterTrack).track.id)
+        assertEquals(99L, (windowToEp.next as PlaybackTrack.EpisodeTrack).episode.id)
+    }
+
     private fun createEpisodeItem(id: Long, title: String, position: Int): PlayableItem.EpisodeItem {
         return PlayableItem.EpisodeItem(
             playlistItemId = id * 10,

@@ -951,9 +951,11 @@ class AudiobookPlaybackE2ETest {
         val ch1File = createTestWavFile(application, "e2e_modal_ch1.wav", durationSeconds = 30)
         val ch2File = createTestWavFile(application, "e2e_modal_ch2.wav", durationSeconds = 30)
         val ch3File = createTestWavFile(application, "e2e_modal_ch3.wav", durationSeconds = 30)
+        val ch4File = createTestWavFile(application, "e2e_modal_ch4.wav", durationSeconds = 30)
         tempAudioFiles += ch1File
         tempAudioFiles += ch2File
         tempAudioFiles += ch3File
+        tempAudioFiles += ch4File
 
         val (bookId, track2Id, track3Id) = runBlocking(Dispatchers.IO) {
             val dao = application.database.audiobookDao()
@@ -962,7 +964,7 @@ class AudiobookPlaybackE2ETest {
                     title = "Modal Chapters Book",
                     author = "Author",
                     folderUri = "file://${ch1File.parentFile!!.absolutePath}",
-                    durationSeconds = 90L
+                    durationSeconds = 120L
                 )
             )
             dao.insertTrack(
@@ -995,6 +997,16 @@ class AudiobookPlaybackE2ETest {
                     isAvailable = true
                 )
             )
+            dao.insertTrack(
+                AudiobookTrackEntity(
+                    audiobookId = bId,
+                    title = "Chapter 4",
+                    fileUri = Uri.fromFile(ch4File).toString(),
+                    trackNumber = 4,
+                    durationSeconds = 30L,
+                    isAvailable = true
+                )
+            )
             application.playlistRepository.addAudiobookToPlaylist(bId)
             Triple(bId, t2, t3)
         }
@@ -1012,7 +1024,8 @@ class AudiobookPlaybackE2ETest {
             runOnMain { activeController.isConnected && activeController.mediaItemCount == 2 }
         }
 
-        // 1. Window is [Ch1, Ch2]: select Chapter 3 (out-of-window -> CUSTOM_COMMAND_PLAY_ITEM + EXTRA_PREFERRED_TRACK_ID)
+        // 1. Window is [Ch1, Ch2]: select Chapter 3 (out-of-window forward -> CUSTOM_COMMAND_PLAY_ITEM + EXTRA_PREFERRED_TRACK_ID),
+        //    rebuilding the window to [Ch3, Ch4].
         composeRule.onAllNodesWithContentDescription("Show chapters").onFirst().performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             runCatching {
@@ -1025,11 +1038,13 @@ class AudiobookPlaybackE2ETest {
         val ch3MediaId = "audiobook:$bookId:$track3Id"
         waitUntilCondition(timeoutMs = 8_000L) {
             runOnMain {
-                activeController.isPlaying && activeController.currentMediaItem?.mediaId == ch3MediaId
+                activeController.isPlaying && activeController.currentMediaItem?.mediaId == ch3MediaId &&
+                    activeController.mediaItemCount == 2
             }
         }
 
-        // 2. Select Chapter 1 (rebuilds window to [Ch1, Ch2]), then select Chapter 2 (in-window seek path)
+        // 2. Window is [Ch3, Ch4]: select Chapter 1 (out-of-window backward -> CUSTOM_COMMAND_PLAY_ITEM),
+        //    rebuilding the window to [Ch1, Ch2], then select Chapter 2 (in-window seekTo path).
         composeRule.onAllNodesWithContentDescription("Show chapters").onFirst().performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             runCatching {
@@ -1095,6 +1110,80 @@ class AudiobookPlaybackE2ETest {
         }
         assertEquals(ch2MediaId, resumedMediaId)
         assertTrue("Expected Chapter 2 to resume at >= 1_000ms, got $resumedPosMs", resumedPosMs >= 1_000L)
+    }
+
+    @Test
+    fun homeChaptersModal_tappingCurrentlyPlayingChapter_pausesPlayback() {
+        val application = app ?: error("Application not initialized")
+        val ch1File = createTestWavFile(application, "e2e_pause_ch1.wav", durationSeconds = 30)
+        val ch2File = createTestWavFile(application, "e2e_pause_ch2.wav", durationSeconds = 30)
+        tempAudioFiles += ch1File
+        tempAudioFiles += ch2File
+
+        val (bookId, track1Id) = runBlocking(Dispatchers.IO) {
+            val dao = application.database.audiobookDao()
+            val bId = dao.insertAudiobook(
+                AudiobookEntity(
+                    title = "Pause Modal Book",
+                    author = "Author",
+                    folderUri = "file://${ch1File.parentFile!!.absolutePath}",
+                    durationSeconds = 60L
+                )
+            )
+            val t1 = dao.insertTrack(
+                AudiobookTrackEntity(
+                    audiobookId = bId,
+                    title = "Chapter 1",
+                    fileUri = Uri.fromFile(ch1File).toString(),
+                    trackNumber = 1,
+                    durationSeconds = 30L,
+                    isAvailable = true
+                )
+            )
+            dao.insertTrack(
+                AudiobookTrackEntity(
+                    audiobookId = bId,
+                    title = "Chapter 2",
+                    fileUri = Uri.fromFile(ch2File).toString(),
+                    trackNumber = 2,
+                    durationSeconds = 30L,
+                    isAvailable = true
+                )
+            )
+            application.playlistRepository.addAudiobookToPlaylist(bId)
+            bId to t1
+        }
+
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+        val activeController = connectMediaController()
+        val ch1MediaId = "audiobook:$bookId:$track1Id"
+
+        composeRule.waitUntil(timeoutMillis = 8_000L) {
+            runCatching {
+                composeRule.onAllNodesWithText("Pause Modal Book").onFirst().assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+        composeRule.onAllNodesWithContentDescription("Play").onFirst().performClick()
+        waitUntilCondition(timeoutMs = 8_000L) {
+            runOnMain {
+                activeController.isPlaying && activeController.currentMediaItem?.mediaId == ch1MediaId &&
+                    activeController.currentPosition >= 500L
+            }
+        }
+
+        composeRule.onAllNodesWithContentDescription("Show chapters").onFirst().performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            runCatching {
+                composeRule.onNodeWithTag("filemanager_item_Chapter 1").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+        composeRule.onNodeWithTag("filemanager_item_Chapter 1").performClick()
+
+        waitUntilCondition(timeoutMs = 5_000L) {
+            runOnMain { !activeController.isPlaying }
+        }
     }
 
     private fun seedAudiobookInPlaylist(staleActiveEpisodeId: Long?): Triple<Long, Long, Long> {

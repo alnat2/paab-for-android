@@ -227,9 +227,13 @@ object SlidingWindowResolver {
                 val selectedTracks = currentAbkItem.selectedTracks
                 val currentTrackIdx = selectedTracks.indexOfFirst { it.id == currentTrack.track.id }
 
-                val nextChapter = if (currentTrackIdx >= 0 && currentTrackIdx + 1 < selectedTracks.size) {
-                    selectedTracks.subList(currentTrackIdx + 1, selectedTracks.size)
-                        .firstOrNull { it.isAvailable }
+                val nextChapter = if (currentTrackIdx >= 0) {
+                    val afterCurrent = if (currentTrackIdx + 1 < selectedTracks.size) {
+                        selectedTracks.subList(currentTrackIdx + 1, selectedTracks.size)
+                            .firstOrNull { it.isAvailable && !it.isListened }
+                    } else null
+                    afterCurrent ?: selectedTracks.subList(0, currentTrackIdx)
+                        .firstOrNull { it.isAvailable && !it.isListened }
                 } else null
 
                 if (nextChapter != null) {

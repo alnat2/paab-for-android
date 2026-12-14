@@ -11,8 +11,11 @@ import com.paab.app.data.local.entity.AudiobookTrackEntity
 import com.paab.app.data.local.entity.EpisodeEntity
 import com.paab.app.data.local.entity.PlaylistItemEntity
 import com.paab.app.data.local.entity.PodcastEntity
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -715,5 +718,109 @@ class AudiobookDaoTest {
         assertEquals(5_000L, activated.lastUpdatedMs)
         assertEquals(t1, audiobookDao.getAudiobookById(bookId)?.currentTrackId)
         assertEquals(t1, audiobookDao.getCurrentTrackForAudiobook(bookId)?.id)
+    }
+
+    @Test
+    fun saveTrackPlaybackStateIfUnlistened_ignoresCompletedTrackAndDoesNotRevertCurrentTrackId() = runBlocking {
+        val bookId = audiobookDao.insertAudiobook(
+            AudiobookEntity(title = "Completed Guard Book", folderUri = "content://audiobooks/guard")
+        )
+        val t1 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(audiobookId = bookId, title = "Ch 1", fileUri = "1.mp3", trackNumber = 1)
+        )
+        val t2 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(audiobookId = bookId, title = "Ch 2", fileUri = "2.mp3", trackNumber = 2)
+        )
+        audiobookDao.insertPlaylistTracks(
+            listOf(
+                AudiobookPlaylistTrackEntity(audiobookId = bookId, trackId = t1),
+                AudiobookPlaylistTrackEntity(audiobookId = bookId, trackId = t2)
+            )
+        )
+
+        audiobookDao.completeTrackAndAdvanceCurrent(bookId, t1, updatedAtMs = 1_000L)
+        assertEquals(t2, audiobookDao.getAudiobookById(bookId)?.currentTrackId)
+
+        // Late save from Ch 1 must NOT revert isListened or currentTrackId back to t1
+        val saved = audiobookDao.saveTrackPlaybackStateIfUnlistened(
+            audiobookId = bookId,
+            trackId = t1,
+            positionMs = 45_000L,
+            updatedAtMs = 2_000L
+        )
+        assertFalse(saved)
+        val track1 = audiobookDao.getTrackById(t1)
+        assertTrue(track1!!.isListened)
+        assertEquals(0L, track1.playbackPositionMs)
+        assertEquals(t2, audiobookDao.getAudiobookById(bookId)?.currentTrackId)
+    }
+
+    @Test
+    fun setCurrentTrackId_withSameId_doesNotTriggerDuplicateFlowEmission() = runBlocking {
+        val bookId = audiobookDao.insertAudiobook(
+            AudiobookEntity(title = "Flow Guard Book", folderUri = "content://audiobooks/flow_guard")
+        )
+        val t1 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(audiobookId = bookId, title = "Ch 1", fileUri = "1.mp3", trackNumber = 1)
+        )
+        val t2 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(audiobookId = bookId, title = "Ch 2", fileUri = "2.mp3", trackNumber = 2)
+        )
+
+        val emissions = Channel<Long?>(Channel.UNLIMITED)
+        val job = launch {
+            audiobookDao.getAudiobookByIdFlow(bookId).collect { book ->
+                emissions.send(book?.currentTrackId)
+            }
+        }
+        try {
+            assertEquals(null, withTimeout(2_000L) { emissions.receive() })
+
+            audiobookDao.setCurrentTrackId(bookId, t1)
+            assertEquals(t1, withTimeout(2_000L) { emissions.receive() })
+
+            // Repeating the same trackId must be a SQL no-op (WHERE currentTrackId IS NOT :trackId)
+            audiobookDao.setCurrentTrackId(bookId, t1)
+            audiobookDao.setCurrentTrackId(bookId, t2)
+            assertEquals(t2, withTimeout(2_000L) { emissions.receive() })
+            assertTrue(emissions.isEmpty)
+        } finally {
+            job.cancel()
+        }
+    }
+
+    @Test
+    fun completeAudiobookTrack_transactionAtomicallyRemovesFromPlaylistAndResetsProgress() = runBlocking {
+        val bookId = audiobookDao.insertAudiobook(
+            AudiobookEntity(title = "Atomic Reset Book", folderUri = "content://audiobooks/atomic_reset")
+        )
+        val t1 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(
+                audiobookId = bookId,
+                title = "Only Chapter",
+                fileUri = "1.mp3",
+                trackNumber = 1,
+                playbackPositionMs = 15_000L,
+                isListened = false,
+                lastUpdatedMs = 500L
+            )
+        )
+        val repo = com.paab.app.data.repository.PlaylistRepository(
+            playlistDao = playlistDao,
+            audiobookDao = audiobookDao,
+            database = database
+        )
+        repo.addAudiobookToPlaylist(bookId)
+        audiobookDao.setCurrentTrackId(bookId, t1)
+
+        val next = repo.completeAudiobookTrack(bookId, t1, updatedAtMs = 1_000L)
+        assertNull(next)
+        assertFalse(playlistDao.isAudiobookInPlaylist(bookId))
+        assertTrue(audiobookDao.getSelectedTracksForAudiobook(bookId).isEmpty())
+        assertNull(audiobookDao.getAudiobookById(bookId)?.currentTrackId)
+        val track = audiobookDao.getTrackById(t1)
+        assertFalse(track!!.isListened)
+        assertEquals(0L, track.playbackPositionMs)
+        assertEquals(0L, track.lastUpdatedMs)
     }
 }

@@ -513,17 +513,22 @@ class AudiobookStorageScanner internal constructor(
                 emptyMap()
             }
             val finalDuration = if (totalBookDuration > 0) totalBookDuration else (freshBook?.durationSeconds ?: fallbackDuration)
-            val bookEntity = AudiobookEntity(
-                id = freshBook?.id ?: 0L,
+            val bookEntity = freshBook?.copy(
+                title = bookTitle,
+                author = bookAuthor,
+                coverUri = coverUriString,
+                durationSeconds = finalDuration,
+                isSingleFile = false,
+                relativePath = relativePath
+            ) ?: AudiobookEntity(
                 title = bookTitle,
                 author = bookAuthor,
                 folderUri = bookFolderUri,
                 coverUri = coverUriString,
                 durationSeconds = finalDuration,
                 isSingleFile = false,
-                addedAt = freshBook?.addedAt ?: System.currentTimeMillis(),
-                relativePath = relativePath,
-                currentTrackId = freshBook?.currentTrackId
+                addedAt = System.currentTimeMillis(),
+                relativePath = relativePath
             )
 
             val bookId = if (freshBook != null) {
@@ -586,6 +591,9 @@ class AudiobookStorageScanner internal constructor(
             if (missingTrackIds.isNotEmpty()) {
                 missingTrackIds.chunked(500).forEach { chunk ->
                     audiobookDao.deleteTracksByIds(chunk)
+                }
+                if (freshBook?.currentTrackId != null && freshBook.currentTrackId in missingTrackIds) {
+                    audiobookDao.setCurrentTrackId(bookId, null)
                 }
             }
         }
@@ -655,17 +663,22 @@ class AudiobookStorageScanner internal constructor(
             } else {
                 existing
             }
-            val bookEntity = AudiobookEntity(
-                id = freshBook?.id ?: 0L,
+            val bookEntity = freshBook?.copy(
+                title = title,
+                author = author,
+                coverUri = coverUriString,
+                durationSeconds = duration,
+                isSingleFile = true,
+                relativePath = relativePath
+            ) ?: AudiobookEntity(
                 title = title,
                 author = author,
                 folderUri = fileUri.toString(),
                 coverUri = coverUriString,
                 durationSeconds = duration,
                 isSingleFile = true,
-                addedAt = freshBook?.addedAt ?: System.currentTimeMillis(),
-                relativePath = relativePath,
-                currentTrackId = freshBook?.currentTrackId
+                addedAt = System.currentTimeMillis(),
+                relativePath = relativePath
             )
 
             val bookId = if (freshBook != null) {

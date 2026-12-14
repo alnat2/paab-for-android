@@ -5,6 +5,7 @@ import com.paab.app.data.local.PaabDatabase
 import com.paab.app.data.local.dao.AudiobookDao
 import com.paab.app.data.local.dao.PlaylistDao
 import com.paab.app.data.local.entity.AudiobookPlaylistTrackEntity
+import com.paab.app.data.local.entity.AudiobookTrackEntity
 import com.paab.app.data.local.entity.PlaylistItemEntity
 import com.paab.app.data.local.model.PlayableItem
 import com.paab.app.data.local.model.PlaylistItemWithEpisode
@@ -169,10 +170,33 @@ class PlaylistRepository(
         playlistDao.removeFromPlaylist(episodeId)
     }
 
+    private suspend fun clearAudiobookFromPlaylistTx(audiobookId: Long) {
+        audiobookDao.clearPlaylistTracksForBook(audiobookId)
+        playlistDao.removeAudiobookFromPlaylist(audiobookId)
+    }
+
     suspend fun removeAudiobookFromPlaylist(audiobookId: Long) = withContext(Dispatchers.IO) {
         runInTransaction {
-            audiobookDao.clearPlaylistTracksForBook(audiobookId)
-            playlistDao.removeAudiobookFromPlaylist(audiobookId)
+            clearAudiobookFromPlaylistTx(audiobookId)
+        }
+    }
+
+    suspend fun completeAudiobookTrack(
+        audiobookId: Long,
+        completedTrackId: Long,
+        updatedAtMs: Long
+    ): AudiobookTrackEntity? = withContext(Dispatchers.IO) {
+        runInTransaction {
+            val nextTrack = audiobookDao.completeTrackAndAdvanceCurrent(
+                audiobookId = audiobookId,
+                completedTrackId = completedTrackId,
+                updatedAtMs = updatedAtMs
+            )
+            if (nextTrack == null) {
+                clearAudiobookFromPlaylistTx(audiobookId)
+                audiobookDao.resetAudiobookProgress(audiobookId)
+            }
+            nextTrack
         }
     }
 

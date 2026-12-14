@@ -163,6 +163,12 @@ fun HomeRoute(
     val currentPlayingEpisode = state.queue.firstOrNull { it.id == playbackSummary.currentEpisodeId }
         ?: state.queue.firstOrNull()
 
+    LaunchedEffect(currentPlayingEpisode?.id, currentPlayingEpisode?.isAudiobook) {
+        if (currentPlayingEpisode?.isAudiobook != true) {
+            showChaptersModal = false
+        }
+    }
+
     val currentAudiobookId = currentPlayingEpisode?.audiobookId
     val bookTracks by remember(currentAudiobookId) {
         if (currentAudiobookId != null) {

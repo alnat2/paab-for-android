@@ -92,10 +92,13 @@ interface AudiobookDao {
     @Query("UPDATE audiobook_tracks SET playbackPositionMs = :positionMs, isListened = :isListened, lastUpdatedMs = :updatedAtMs WHERE id = :trackId")
     suspend fun updateTrackProgressWithTimestamp(trackId: Long, positionMs: Long, isListened: Boolean, updatedAtMs: Long)
 
+    @Query("UPDATE audiobook_tracks SET playbackPositionMs = :positionMs, lastUpdatedMs = :updatedAtMs WHERE id = :trackId AND isListened = 0")
+    suspend fun updateUnlistenedTrackPosition(trackId: Long, positionMs: Long, updatedAtMs: Long): Int
+
     @Query("UPDATE audiobook_tracks SET isListened = 0, lastUpdatedMs = :updatedAtMs WHERE id = :trackId")
     suspend fun markTrackActiveForPlayback(trackId: Long, updatedAtMs: Long)
 
-    @Query("UPDATE audiobooks SET currentTrackId = :trackId WHERE id = :audiobookId")
+    @Query("UPDATE audiobooks SET currentTrackId = :trackId WHERE id = :audiobookId AND currentTrackId IS NOT :trackId")
     suspend fun setCurrentTrackId(audiobookId: Long, trackId: Long?)
 
     @Transaction
@@ -110,6 +113,21 @@ interface AudiobookDao {
         if (!isListened) {
             setCurrentTrackId(audiobookId, trackId)
         }
+    }
+
+    @Transaction
+    suspend fun saveTrackPlaybackStateIfUnlistened(
+        audiobookId: Long,
+        trackId: Long,
+        positionMs: Long,
+        updatedAtMs: Long
+    ): Boolean {
+        val updated = updateUnlistenedTrackPosition(trackId, positionMs, updatedAtMs)
+        if (updated > 0) {
+            setCurrentTrackId(audiobookId, trackId)
+            return true
+        }
+        return false
     }
 
     @Transaction

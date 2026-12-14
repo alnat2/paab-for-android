@@ -495,6 +495,33 @@ class AudiobookStorageScannerTest {
     }
 
     @Test
+    fun scanFolder_rescanPreservesCurrentTrackIdAndClearsWhenActiveTrackDeleted(): Unit = runBlocking {
+        fakeTreeHelper.childrenMap["root"] = listOf(
+            DocumentItem("book_dir", "Book", "vnd.android.document/directory", 0L, isDirectory = true)
+        )
+        fakeTreeHelper.childrenMap["book_dir"] = listOf(
+            DocumentItem("t1", "01.mp3", "audio/mpeg", 1000L, isDirectory = false),
+            DocumentItem("t2", "02.mp3", "audio/mpeg", 1000L, isDirectory = false)
+        )
+
+        scanner.scanFolder(treeUri)
+        val book = fakeAudiobookDao.upsertedBooks.single()
+        val track2 = fakeAudiobookDao.insertedTracks.first { it.fileUri == "content://tree/t2" }
+        fakeAudiobookDao.setCurrentTrackId(book.id, track2.id)
+
+        // Rescan with both tracks present -> currentTrackId is preserved
+        scanner.scanFolder(treeUri)
+        assertEquals(track2.id, fakeAudiobookDao.upsertedBooks.single().currentTrackId)
+
+        // Delete active track2 from disk and rescan -> currentTrackId is cleared
+        fakeTreeHelper.childrenMap["book_dir"] = listOf(
+            DocumentItem("t1", "01.mp3", "audio/mpeg", 1000L, isDirectory = false)
+        )
+        scanner.scanFolder(treeUri)
+        assertEquals(null, fakeAudiobookDao.upsertedBooks.single().currentTrackId)
+    }
+
+    @Test
     fun scanFolder_whenExternalCoverRemoved_clearsStaleContentCoverUri(): Unit = runBlocking {
         fakeTreeHelper.childrenMap["root"] = listOf(
             DocumentItem("book_dir", "Book", "vnd.android.document/directory", 0L, isDirectory = true)
@@ -943,7 +970,8 @@ class AudiobookStorageScannerTest {
             require(audiobookIds.size <= 999) { "SQLite 999 variable limit exceeded" }
             upsertedBooks.removeAll { it.id in audiobookIds }
         }
-        override suspend fun getAudiobookById(audiobookId: Long): AudiobookEntity? = null
+        override suspend fun getAudiobookById(audiobookId: Long): AudiobookEntity? =
+            upsertedBooks.find { it.id == audiobookId }
         override fun getAudiobookByIdFlow(audiobookId: Long): Flow<AudiobookEntity?> = emptyFlow()
         override suspend fun getAudiobookByFolderUri(folderUri: String): AudiobookEntity? =
             upsertedBooks.find { it.folderUri == folderUri }
@@ -983,8 +1011,14 @@ class AudiobookStorageScannerTest {
             insertedTracks.find { it.audiobookId == audiobookId && it.fileUri == fileUri }
         override suspend fun updateTrackProgress(trackId: Long, positionMs: Long, isListened: Boolean) {}
         override suspend fun updateTrackProgressWithTimestamp(trackId: Long, positionMs: Long, isListened: Boolean, updatedAtMs: Long) {}
+        override suspend fun updateUnlistenedTrackPosition(trackId: Long, positionMs: Long, updatedAtMs: Long): Int = 1
         override suspend fun markTrackActiveForPlayback(trackId: Long, updatedAtMs: Long) {}
-        override suspend fun setCurrentTrackId(audiobookId: Long, trackId: Long?) {}
+        override suspend fun setCurrentTrackId(audiobookId: Long, trackId: Long?) {
+            val idx = upsertedBooks.indexOfFirst { it.id == audiobookId }
+            if (idx >= 0) {
+                upsertedBooks[idx] = upsertedBooks[idx].copy(currentTrackId = trackId)
+            }
+        }
         override suspend fun updateTrackAvailability(trackId: Long, isAvailable: Boolean) {}
         override suspend fun getTrackById(trackId: Long): AudiobookTrackEntity? =
             insertedTracks.find { it.id == trackId }

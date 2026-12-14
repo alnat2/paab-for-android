@@ -541,6 +541,26 @@ class PlaybackQueueReconciliationTest {
         assertFalse(shouldAutoPlayAfterQueueRebuild(forcePlayPreferred = false, playWhenReady = false, wasEnded = false))
     }
 
+    @Test
+    fun shouldActivatePreferredAudiobookTrack_requiresExactTrackMatch() {
+        assertFalse(shouldActivatePreferredAudiobookTrack(preferredTrackId = null, resolvedTrackId = 10L))
+        assertFalse(shouldActivatePreferredAudiobookTrack(preferredTrackId = 99L, resolvedTrackId = 10L))
+        assertTrue(shouldActivatePreferredAudiobookTrack(preferredTrackId = 10L, resolvedTrackId = 10L))
+    }
+
+    @Test
+    fun shouldPersistAudiobookTrackProgress_rejectsStaleOrCompletedTrack() {
+        val track1 = MediaQueueId.Audiobook(audiobookId = 1L, trackId = 101L)
+        val track2 = MediaQueueId.Audiobook(audiobookId = 1L, trackId = 102L)
+        val episode = MediaQueueId.Episode(episodeId = 55L)
+
+        assertTrue(shouldPersistAudiobookTrackProgress(track1, track1, isMediaCompleted = false))
+        assertFalse(shouldPersistAudiobookTrackProgress(track1, track2, isMediaCompleted = false))
+        assertFalse(shouldPersistAudiobookTrackProgress(track1, episode, isMediaCompleted = false))
+        assertFalse(shouldPersistAudiobookTrackProgress(track1, null, isMediaCompleted = false))
+        assertFalse(shouldPersistAudiobookTrackProgress(track1, track1, isMediaCompleted = true))
+    }
+
     private fun episodeItem(episodeId: Long, position: Int) =
         com.paab.app.data.local.model.PlayableItem.EpisodeItem(
             playlistItemId = 100L + episodeId,
