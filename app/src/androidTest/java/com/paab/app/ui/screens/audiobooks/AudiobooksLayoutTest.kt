@@ -1,13 +1,20 @@
 package com.paab.app.ui.screens.audiobooks
 
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import com.paab.app.R
 import com.paab.app.data.local.entity.AudiobookTrackEntity
@@ -193,5 +200,389 @@ class AudiobooksLayoutTest {
         }
 
         composeRule.onNodeWithText("00:10 / 00:00").assertIsDisplayed()
+    }
+
+    @Test
+    fun chaptersModal_playerMode_autoScrollsToCurrentChapterAtTop() {
+        val initialTracks = (1..15).map { idx ->
+            AudiobookTrackEntity(
+                id = idx.toLong(),
+                audiobookId = 10L,
+                title = "Chapter $idx",
+                fileUri = "file:///$idx.mp3",
+                trackNumber = idx,
+                durationSeconds = 600L,
+                isListened = idx < 8,
+                playbackPositionMs = if (idx == 8) 120_000L else 0L
+            )
+        }
+        var tracksState by mutableStateOf(initialTracks)
+
+        composeRule.setContent {
+            PaabTheme(themeMode = ThemeMode.Dark) {
+                ChaptersModal(
+                    title = "Long Audiobook",
+                    author = "Author",
+                    coverUri = null,
+                    tracks = tracksState,
+                    currentTrackId = 8L,
+                    isPlaying = true,
+                    mode = ChaptersModalMode.Player,
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("filemanager_item_Chapter 8").assertIsDisplayed()
+        composeRule.onNodeWithTag("filemanager_item_Chapter 7").assertIsNotDisplayed()
+        composeRule.onNodeWithTag("filemanager_item_Chapter 1").assertDoesNotExist()
+
+        val listBounds = composeRule.onNodeWithTag("chapters_modal_list").getUnclippedBoundsInRoot()
+        val currentBounds = composeRule.onNodeWithTag("filemanager_item_Chapter 8").getUnclippedBoundsInRoot()
+        assertEquals(2f, (currentBounds.top - listBounds.top).value, 1f)
+
+        composeRule.onNodeWithTag("chapters_modal_list").performScrollToIndex(0)
+        composeRule.onNodeWithTag("filemanager_item_Chapter 1").assertIsDisplayed()
+
+        // Playback position tick must not override manual scroll in instant-open path
+        composeRule.runOnUiThread {
+            tracksState = initialTracks.map {
+                if (it.id == 8L) it.copy(playbackPositionMs = 125_000L) else it
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("filemanager_item_Chapter 1").assertIsDisplayed()
+    }
+
+    @Test
+    fun chaptersModal_playerMode_scrollsToLastChapterClampedAtBottom() {
+        val tracks = (1..15).map { idx ->
+            AudiobookTrackEntity(
+                id = idx.toLong(),
+                audiobookId = 10L,
+                title = "Chapter $idx",
+                fileUri = "file:///$idx.mp3",
+                trackNumber = idx,
+                durationSeconds = 600L,
+                isListened = idx < 15
+            )
+        }
+
+        composeRule.setContent {
+            PaabTheme(themeMode = ThemeMode.Dark) {
+                ChaptersModal(
+                    title = "Long Audiobook",
+                    author = "Author",
+                    coverUri = null,
+                    tracks = tracks,
+                    currentTrackId = 15L,
+                    isPlaying = true,
+                    mode = ChaptersModalMode.Player,
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("filemanager_item_Chapter 15").assertIsDisplayed()
+        composeRule.onNodeWithTag("filemanager_item_Chapter 1").assertDoesNotExist()
+    }
+
+    @Test
+    fun chaptersModal_playerMode_skipsUnavailableTracksWhenCalculatingScrollIndex() {
+        val tracks = (1..15).map { idx ->
+            AudiobookTrackEntity(
+                id = idx.toLong(),
+                audiobookId = 10L,
+                title = "Chapter $idx",
+                fileUri = "file:///$idx.mp3",
+                trackNumber = idx,
+                durationSeconds = 600L,
+                isAvailable = idx > 3
+            )
+        }
+
+        composeRule.setContent {
+            PaabTheme(themeMode = ThemeMode.Dark) {
+                ChaptersModal(
+                    title = "Long Audiobook",
+                    author = "Author",
+                    coverUri = null,
+                    tracks = tracks,
+                    currentTrackId = 10L,
+                    isPlaying = true,
+                    mode = ChaptersModalMode.Player,
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("filemanager_item_Chapter 10").assertIsDisplayed()
+        composeRule.onNodeWithTag("filemanager_item_Chapter 9").assertIsNotDisplayed()
+        val listBounds = composeRule.onNodeWithTag("chapters_modal_list").getUnclippedBoundsInRoot()
+        val currentBounds = composeRule.onNodeWithTag("filemanager_item_Chapter 10").getUnclippedBoundsInRoot()
+        assertEquals(2f, (currentBounds.top - listBounds.top).value, 1f)
+    }
+
+    @Test
+    fun chaptersModal_playerMode_scrollsOnceAfterAsyncLoadWithoutOverridingManualScroll() {
+        val loadedTracks = (1..15).map { idx ->
+            AudiobookTrackEntity(
+                id = idx.toLong(),
+                audiobookId = 10L,
+                title = "Chapter $idx",
+                fileUri = "file:///$idx.mp3",
+                trackNumber = idx,
+                durationSeconds = 600L,
+                isListened = idx < 8,
+                playbackPositionMs = if (idx == 8) 120_000L else 0L
+            )
+        }
+        var tracksState by mutableStateOf<List<AudiobookTrackEntity>>(emptyList())
+
+        composeRule.setContent {
+            PaabTheme(themeMode = ThemeMode.Dark) {
+                ChaptersModal(
+                    title = "Long Audiobook",
+                    author = "Author",
+                    coverUri = null,
+                    tracks = tracksState,
+                    currentTrackId = 8L,
+                    isPlaying = true,
+                    mode = ChaptersModalMode.Player,
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.runOnUiThread {
+            tracksState = loadedTracks
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("filemanager_item_Chapter 8").assertIsDisplayed()
+        composeRule.onNodeWithTag("filemanager_item_Chapter 1").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("chapters_modal_list").performScrollToIndex(0)
+        composeRule.onNodeWithTag("filemanager_item_Chapter 1").assertIsDisplayed()
+
+        // Simulate playback position tick updating tracks while modal remains open
+        composeRule.runOnUiThread {
+            tracksState = loadedTracks.map {
+                if (it.id == 8L) it.copy(playbackPositionMs = 125_000L) else it
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("filemanager_item_Chapter 1").assertIsDisplayed()
+    }
+
+    @Test
+    fun chaptersModal_playerMode_doesNotHijackScrollIfUserDragsBeforeTrackIdArrives() {
+        val tracks = (1..15).map { idx ->
+            AudiobookTrackEntity(
+                id = idx.toLong(),
+                audiobookId = 10L,
+                title = "Chapter $idx",
+                fileUri = "file:///$idx.mp3",
+                trackNumber = idx,
+                durationSeconds = 600L
+            )
+        }
+        var activeTrackId by mutableStateOf<Long?>(null)
+
+        composeRule.setContent {
+            PaabTheme(themeMode = ThemeMode.Dark) {
+                ChaptersModal(
+                    title = "Long Audiobook",
+                    author = "Author",
+                    coverUri = null,
+                    tracks = tracks,
+                    currentTrackId = activeTrackId,
+                    isPlaying = true,
+                    mode = ChaptersModalMode.Player,
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("chapters_modal_list").performTouchInput {
+            swipeUp()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("filemanager_item_Chapter 1").assertDoesNotExist()
+
+        composeRule.runOnUiThread {
+            activeTrackId = 1L
+        }
+        composeRule.waitForIdle()
+
+        // Late currentTrackId must not pull the list back to Chapter 1 after user scrolled
+        composeRule.onNodeWithTag("filemanager_item_Chapter 1").assertDoesNotExist()
+    }
+
+    @Test
+    fun chaptersModal_modeSwitchFromFileManagerToPlayer_autoScrollsToCurrentChapter() {
+        val tracks = (1..15).map { idx ->
+            AudiobookTrackEntity(
+                id = idx.toLong(),
+                audiobookId = 10L,
+                title = "Chapter $idx",
+                fileUri = "file:///$idx.mp3",
+                trackNumber = idx,
+                durationSeconds = 600L
+            )
+        }
+        var modalMode by mutableStateOf(ChaptersModalMode.FileManager)
+
+        composeRule.setContent {
+            PaabTheme(themeMode = ThemeMode.Dark) {
+                ChaptersModal(
+                    title = "Long Audiobook",
+                    author = "Author",
+                    coverUri = null,
+                    tracks = tracks,
+                    currentTrackId = 8L,
+                    isPlaying = true,
+                    mode = modalMode,
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("filemanager_item_Chapter 1").assertIsDisplayed()
+
+        composeRule.runOnUiThread {
+            modalMode = ChaptersModalMode.Player
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("filemanager_item_Chapter 8").assertIsDisplayed()
+        composeRule.onNodeWithTag("filemanager_item_Chapter 7").assertIsNotDisplayed()
+    }
+
+    @Test
+    fun chaptersModal_bookChangeWhileOpen_autoScrollsToNewBooksCurrentChapter() {
+        val bookATracks = (1..15).map { idx ->
+            AudiobookTrackEntity(
+                id = idx.toLong(),
+                audiobookId = 10L,
+                title = "BookA Chapter $idx",
+                fileUri = "file:///a/$idx.mp3",
+                trackNumber = idx,
+                durationSeconds = 600L
+            )
+        }
+        val bookBTracks = (1..15).map { idx ->
+            AudiobookTrackEntity(
+                id = (100 + idx).toLong(),
+                audiobookId = 20L,
+                title = "BookB Chapter $idx",
+                fileUri = "file:///b/$idx.mp3",
+                trackNumber = idx,
+                durationSeconds = 600L
+            )
+        }
+        var tracksState by mutableStateOf(bookATracks)
+        var activeTrackId by mutableStateOf<Long?>(8L)
+
+        composeRule.setContent {
+            PaabTheme(themeMode = ThemeMode.Dark) {
+                ChaptersModal(
+                    title = "Audiobook",
+                    author = "Author",
+                    coverUri = null,
+                    tracks = tracksState,
+                    currentTrackId = activeTrackId,
+                    isPlaying = true,
+                    mode = ChaptersModalMode.Player,
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("filemanager_item_BookA Chapter 8").assertIsDisplayed()
+
+        composeRule.runOnUiThread {
+            tracksState = bookBTracks
+            activeTrackId = 109L
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("filemanager_item_BookB Chapter 9").assertIsDisplayed()
+        composeRule.onNodeWithTag("filemanager_item_BookB Chapter 8").assertIsNotDisplayed()
+    }
+
+    @Test
+    fun chaptersModal_fileManagerMode_startsAtFirstChapter() {
+        val tracks = (1..15).map { idx ->
+            AudiobookTrackEntity(
+                id = idx.toLong(),
+                audiobookId = 10L,
+                title = "Chapter $idx",
+                fileUri = "file:///$idx.mp3",
+                trackNumber = idx,
+                durationSeconds = 600L
+            )
+        }
+
+        composeRule.setContent {
+            PaabTheme(themeMode = ThemeMode.Dark) {
+                ChaptersModal(
+                    title = "Long Audiobook",
+                    author = "Author",
+                    coverUri = null,
+                    tracks = tracks,
+                    currentTrackId = 8L,
+                    mode = ChaptersModalMode.FileManager,
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("filemanager_item_Chapter 1").assertIsDisplayed()
+        composeRule.onNodeWithTag("filemanager_item_Chapter 8").assertDoesNotExist()
+    }
+
+    @Test
+    fun chaptersModal_playerMode_handlesLateCurrentTrackIdAndMissingId() {
+        val tracks = (1..15).map { idx ->
+            AudiobookTrackEntity(
+                id = idx.toLong(),
+                audiobookId = 10L,
+                title = "Chapter $idx",
+                fileUri = "file:///$idx.mp3",
+                trackNumber = idx,
+                durationSeconds = 600L
+            )
+        }
+        var activeTrackId by mutableStateOf<Long?>(999L)
+
+        composeRule.setContent {
+            PaabTheme(themeMode = ThemeMode.Dark) {
+                ChaptersModal(
+                    title = "Long Audiobook",
+                    author = "Author",
+                    coverUri = null,
+                    tracks = tracks,
+                    currentTrackId = activeTrackId,
+                    isPlaying = true,
+                    mode = ChaptersModalMode.Player,
+                    onDismiss = {}
+                )
+            }
+        }
+
+        // Unknown track ID stays safely at the start of the list
+        composeRule.onNodeWithTag("filemanager_item_Chapter 1").assertIsDisplayed()
+
+        // Once the valid currentTrackId arrives, it jumps to that chapter
+        composeRule.runOnUiThread {
+            activeTrackId = 10L
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("filemanager_item_Chapter 10").assertIsDisplayed()
+        composeRule.onNodeWithTag("filemanager_item_Chapter 1").assertDoesNotExist()
     }
 }

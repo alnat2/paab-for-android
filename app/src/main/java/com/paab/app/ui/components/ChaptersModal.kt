@@ -2,6 +2,7 @@ package com.paab.app.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,15 +15,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -163,13 +171,66 @@ fun ChaptersModal(
                     }
 
                     // Chapters list (height up to 360dp + vertical shadow padding)
-                    val availableTracks = androidx.compose.runtime.remember(tracks) {
+                    val availableTracks = remember(tracks) {
                         tracks.filter { it.isAvailable }
                     }
+                    val currentBookId = availableTracks.firstOrNull()?.audiobookId
+                    val currentScrollKey = if (mode == ChaptersModalMode.Player && currentBookId != null) {
+                        mode to currentBookId
+                    } else {
+                        null
+                    }
+                    val initialTargetIndex = remember {
+                        if (mode == ChaptersModalMode.Player && currentTrackId != null) {
+                            availableTracks.indexOfFirst { it.id == currentTrackId }.coerceAtLeast(0)
+                        } else {
+                            0
+                        }
+                    }
+                    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialTargetIndex)
+                    val initialTargetFound = mode == ChaptersModalMode.Player &&
+                        currentBookId != null &&
+                        currentTrackId != null &&
+                        availableTracks.any { it.id == currentTrackId }
+                    var completedScrollKey by remember {
+                        mutableStateOf<Pair<ChaptersModalMode, Long?>?>(
+                            if (initialTargetFound) currentScrollKey else null
+                        )
+                    }
+                    var abandonedScrollKey by remember {
+                        mutableStateOf<Pair<ChaptersModalMode, Long?>?>(null)
+                    }
+
+                    val needsAutoScroll = currentScrollKey != null &&
+                        completedScrollKey != currentScrollKey &&
+                        abandonedScrollKey != currentScrollKey
+
+                    if (needsAutoScroll) {
+                        LaunchedEffect(listState, currentScrollKey) {
+                            listState.interactionSource.interactions.collect { interaction ->
+                                if (interaction is DragInteraction.Start) {
+                                    abandonedScrollKey = currentScrollKey
+                                }
+                            }
+                        }
+
+                        LaunchedEffect(currentScrollKey, availableTracks, currentTrackId) {
+                            if (currentTrackId != null && availableTracks.isNotEmpty()) {
+                                val targetIndex = availableTracks.indexOfFirst { it.id == currentTrackId }
+                                if (targetIndex >= 0) {
+                                    listState.scrollToItem(targetIndex)
+                                    completedScrollKey = currentScrollKey
+                                }
+                            }
+                        }
+                    }
+
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 366.dp),
+                            .heightIn(max = 366.dp)
+                            .testTag("chapters_modal_list"),
                         contentPadding = PaddingValues(start = 4.dp, top = 2.dp, end = 4.dp, bottom = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
