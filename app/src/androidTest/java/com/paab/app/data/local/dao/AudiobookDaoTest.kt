@@ -542,4 +542,178 @@ class AudiobookDaoTest {
         assertEquals(listOf(availableTrackId), persisted.map { it.id })
         assertTrue(playlistDao.isAudiobookInPlaylist(bookId))
     }
+
+    @Test
+    fun currentTrack_prioritizesExplicitCurrentTrackEvenWhenEarlierChapterUnlistened() = runBlocking {
+        val bookId = audiobookDao.insertAudiobook(
+            AudiobookEntity(title = "Chapter Resume Book", folderUri = "content://audiobooks/resume")
+        )
+        val t1 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(audiobookId = bookId, title = "Ch 1", fileUri = "1.mp3", trackNumber = 1, isListened = false)
+        )
+        val t2 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(audiobookId = bookId, title = "Ch 2", fileUri = "2.mp3", trackNumber = 2, isListened = false)
+        )
+        val t3 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(audiobookId = bookId, title = "Ch 3", fileUri = "3.mp3", trackNumber = 3, isListened = false)
+        )
+        audiobookDao.insertPlaylistTracks(
+            listOf(
+                AudiobookPlaylistTrackEntity(audiobookId = bookId, trackId = t1),
+                AudiobookPlaylistTrackEntity(audiobookId = bookId, trackId = t2),
+                AudiobookPlaylistTrackEntity(audiobookId = bookId, trackId = t3)
+            )
+        )
+
+        audiobookDao.saveTrackPlaybackState(
+            audiobookId = bookId,
+            trackId = t2,
+            positionMs = 42_000L,
+            isListened = false,
+            updatedAtMs = 2_000L
+        )
+
+        val current = audiobookDao.getCurrentTrackForAudiobook(bookId)
+        assertEquals(t2, current?.id)
+        assertEquals(42_000L, current?.playbackPositionMs)
+    }
+
+    @Test
+    fun currentTrack_fallsBackToMostRecentlyPlayedSelectedTrack_whenExplicitCurrentCleared() = runBlocking {
+        val bookId = audiobookDao.insertAudiobook(
+            AudiobookEntity(title = "Recent Progress Book", folderUri = "content://audiobooks/recent")
+        )
+        val t1 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(audiobookId = bookId, title = "Ch 1", fileUri = "1.mp3", trackNumber = 1, isListened = false)
+        )
+        val t2 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(audiobookId = bookId, title = "Ch 2", fileUri = "2.mp3", trackNumber = 2, isListened = false)
+        )
+        val t3 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(audiobookId = bookId, title = "Ch 3", fileUri = "3.mp3", trackNumber = 3, isListened = false)
+        )
+        audiobookDao.insertPlaylistTracks(
+            listOf(
+                AudiobookPlaylistTrackEntity(audiobookId = bookId, trackId = t1),
+                AudiobookPlaylistTrackEntity(audiobookId = bookId, trackId = t2),
+                AudiobookPlaylistTrackEntity(audiobookId = bookId, trackId = t3)
+            )
+        )
+
+        audiobookDao.updateTrackProgressWithTimestamp(t1, positionMs = 10_000L, isListened = false, updatedAtMs = 1_000L)
+        audiobookDao.updateTrackProgressWithTimestamp(t3, positionMs = 25_000L, isListened = false, updatedAtMs = 3_000L)
+        audiobookDao.setCurrentTrackId(bookId, null)
+
+        val current = audiobookDao.getCurrentTrackForAudiobook(bookId)
+        assertEquals(t3, current?.id)
+        assertEquals(25_000L, current?.playbackPositionMs)
+    }
+
+    @Test
+    fun completeTrackAndAdvanceCurrent_wrapsToUnlistenedAndResetsWhenAllDone() = runBlocking {
+        val bookId = audiobookDao.insertAudiobook(
+            AudiobookEntity(title = "Advance Book", folderUri = "content://audiobooks/advance")
+        )
+        val t1 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(audiobookId = bookId, title = "Ch 1", fileUri = "1.mp3", trackNumber = 1, isListened = false)
+        )
+        val t2 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(audiobookId = bookId, title = "Ch 2", fileUri = "2.mp3", trackNumber = 2, isListened = false)
+        )
+        val t3 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(audiobookId = bookId, title = "Ch 3", fileUri = "3.mp3", trackNumber = 3, isListened = false)
+        )
+        audiobookDao.insertPlaylistTracks(
+            listOf(
+                AudiobookPlaylistTrackEntity(audiobookId = bookId, trackId = t1),
+                AudiobookPlaylistTrackEntity(audiobookId = bookId, trackId = t2),
+                AudiobookPlaylistTrackEntity(audiobookId = bookId, trackId = t3)
+            )
+        )
+
+        val afterCh2 = audiobookDao.completeTrackAndAdvanceCurrent(bookId, t2, updatedAtMs = 1_000L)
+        assertEquals(t3, afterCh2?.id)
+        assertEquals(t3, audiobookDao.getCurrentTrackForAudiobook(bookId)?.id)
+
+        // Completing final track wraps to remaining unlistened Ch 1
+        val afterCh3 = audiobookDao.completeTrackAndAdvanceCurrent(bookId, t3, updatedAtMs = 2_000L)
+        assertEquals(t1, afterCh3?.id)
+        assertEquals(t1, audiobookDao.getCurrentTrackForAudiobook(bookId)?.id)
+
+        // Completing Ch 1 leaves no unlistened tracks -> returns null and clears currentTrackId
+        val afterCh1 = audiobookDao.completeTrackAndAdvanceCurrent(bookId, t1, updatedAtMs = 3_000L)
+        assertNull(afterCh1)
+        assertNull(audiobookDao.getAudiobookById(bookId)?.currentTrackId)
+
+        audiobookDao.resetAudiobookProgress(bookId)
+        val resetTracks = audiobookDao.getTracksForAudiobook(bookId)
+        assertTrue(resetTracks.all { !it.isListened && it.playbackPositionMs == 0L && it.lastUpdatedMs == 0L })
+    }
+
+    @Test
+    fun currentTrack_ignoresDeselectedOrUnavailableExplicitTrack() = runBlocking {
+        val bookId = audiobookDao.insertAudiobook(
+            AudiobookEntity(title = "Fallback Book", folderUri = "content://audiobooks/fallback")
+        )
+        val t1 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(audiobookId = bookId, title = "Ch 1", fileUri = "1.mp3", trackNumber = 1, isListened = false)
+        )
+        val t2 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(audiobookId = bookId, title = "Ch 2", fileUri = "2.mp3", trackNumber = 2, isListened = false)
+        )
+        audiobookDao.insertPlaylistTracks(
+            listOf(
+                AudiobookPlaylistTrackEntity(audiobookId = bookId, trackId = t1),
+                AudiobookPlaylistTrackEntity(audiobookId = bookId, trackId = t2)
+            )
+        )
+        audiobookDao.setCurrentTrackId(bookId, t2)
+        assertEquals(t2, audiobookDao.getCurrentTrackForAudiobook(bookId)?.id)
+
+        audiobookDao.removePlaylistTrack(bookId, t2)
+        assertEquals(t1, audiobookDao.getCurrentTrackForAudiobook(bookId)?.id)
+    }
+
+    @Test
+    fun activateTrackForPlayback_clearsIsListenedSetsCurrentAndPreservesPosition() = runBlocking {
+        val bookId = audiobookDao.insertAudiobook(
+            AudiobookEntity(title = "Replay Book", folderUri = "content://audiobooks/replay")
+        )
+        val t1 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(
+                audiobookId = bookId,
+                title = "Ch 1",
+                fileUri = "1.mp3",
+                trackNumber = 1,
+                playbackPositionMs = 33_000L,
+                isListened = true,
+                lastUpdatedMs = 100L
+            )
+        )
+        val t2 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(
+                audiobookId = bookId,
+                title = "Ch 2",
+                fileUri = "2.mp3",
+                trackNumber = 2,
+                isListened = false,
+                lastUpdatedMs = 200L
+            )
+        )
+        audiobookDao.insertPlaylistTracks(
+            listOf(
+                AudiobookPlaylistTrackEntity(audiobookId = bookId, trackId = t1),
+                AudiobookPlaylistTrackEntity(audiobookId = bookId, trackId = t2)
+            )
+        )
+
+        audiobookDao.activateTrackForPlayback(audiobookId = bookId, trackId = t1, updatedAtMs = 5_000L)
+
+        val activated = audiobookDao.getTrackById(t1)
+        assertFalse(activated!!.isListened)
+        assertEquals(33_000L, activated.playbackPositionMs)
+        assertEquals(5_000L, activated.lastUpdatedMs)
+        assertEquals(t1, audiobookDao.getAudiobookById(bookId)?.currentTrackId)
+        assertEquals(t1, audiobookDao.getCurrentTrackForAudiobook(bookId)?.id)
+    }
 }

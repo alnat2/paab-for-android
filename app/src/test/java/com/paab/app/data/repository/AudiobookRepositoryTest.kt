@@ -82,22 +82,13 @@ class AudiobookRepositoryTest {
     }
 
     @Test
-    fun getCurrentTrackForAudiobook_prefersUnlistenedTrack(): Unit = runBlocking {
-        val unlistened = AudiobookTrackEntity(id = 1L, audiobookId = 10L, title = "Unlistened", fileUri = "u.mp3", trackNumber = 1)
-        whenever(audiobookDao.getFirstUnlistenedSelectedTrack(10L)).thenReturn(unlistened)
+    fun getCurrentTrackForAudiobook_delegatesToDao(): Unit = runBlocking {
+        val track = AudiobookTrackEntity(id = 1L, audiobookId = 10L, title = "Chapter 1", fileUri = "u.mp3", trackNumber = 1)
+        whenever(audiobookDao.getCurrentTrackForAudiobook(10L)).thenReturn(track)
 
         val result = repository.getCurrentTrackForAudiobook(10L)
-        assertEquals(unlistened, result)
-    }
-
-    @Test
-    fun getCurrentTrackForAudiobook_fallbackToFirstSelectedTrackWhenAllListened(): Unit = runBlocking {
-        val firstTrack = AudiobookTrackEntity(id = 1L, audiobookId = 10L, title = "First", fileUri = "1.mp3", trackNumber = 1)
-        whenever(audiobookDao.getFirstUnlistenedSelectedTrack(10L)).thenReturn(null)
-        whenever(audiobookDao.getFirstSelectedTrack(10L)).thenReturn(firstTrack)
-
-        val result = repository.getCurrentTrackForAudiobook(10L)
-        assertEquals(firstTrack, result)
+        assertEquals(track, result)
+        verify(audiobookDao).getCurrentTrackForAudiobook(10L)
     }
 
     @Test

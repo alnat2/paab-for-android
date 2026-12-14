@@ -20,5 +20,6 @@ data class AudiobookEntity(
     val durationSeconds: Long = 0,
     val isSingleFile: Boolean = false,
     val addedAt: Long = System.currentTimeMillis(),
-    val relativePath: String = ""
+    val relativePath: String = "",
+    val currentTrackId: Long? = null
 )

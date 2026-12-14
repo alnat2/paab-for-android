@@ -982,6 +982,9 @@ class AudiobookStorageScannerTest {
         override suspend fun getTrackByFileUri(audiobookId: Long, fileUri: String): AudiobookTrackEntity? =
             insertedTracks.find { it.audiobookId == audiobookId && it.fileUri == fileUri }
         override suspend fun updateTrackProgress(trackId: Long, positionMs: Long, isListened: Boolean) {}
+        override suspend fun updateTrackProgressWithTimestamp(trackId: Long, positionMs: Long, isListened: Boolean, updatedAtMs: Long) {}
+        override suspend fun markTrackActiveForPlayback(trackId: Long, updatedAtMs: Long) {}
+        override suspend fun setCurrentTrackId(audiobookId: Long, trackId: Long?) {}
         override suspend fun updateTrackAvailability(trackId: Long, isAvailable: Boolean) {}
         override suspend fun getTrackById(trackId: Long): AudiobookTrackEntity? =
             insertedTracks.find { it.id == trackId }
@@ -1006,9 +1009,13 @@ class AudiobookStorageScannerTest {
         override suspend fun deleteEmptyAudiobookPlaylistItems() {
             deletedEmptyPlaylistItemsCalled = true
         }
+        override suspend fun getExplicitCurrentSelectedTrack(audiobookId: Long): AudiobookTrackEntity? = null
+        override suspend fun getMostRecentlyPlayedSelectedTrack(audiobookId: Long): AudiobookTrackEntity? = null
         override suspend fun getFirstUnlistenedSelectedTrack(audiobookId: Long): AudiobookTrackEntity? = null
+        override suspend fun getNextUnlistenedSelectedTrackAfter(audiobookId: Long, completedTrackId: Long): AudiobookTrackEntity? = null
         override suspend fun getFirstSelectedTrack(audiobookId: Long): AudiobookTrackEntity? = null
         override suspend fun getCurrentTrackForAudiobook(audiobookId: Long): AudiobookTrackEntity? = null
+        override suspend fun resetAudiobookTracksProgress(audiobookId: Long) {}
         override suspend fun resetAudiobookProgress(audiobookId: Long) {}
     }
 

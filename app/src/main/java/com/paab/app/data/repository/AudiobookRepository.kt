@@ -47,8 +47,7 @@ class AudiobookRepository @Inject constructor(
     }
 
     suspend fun getCurrentTrackForAudiobook(audiobookId: Long): AudiobookTrackEntity? {
-        return audiobookDao.getFirstUnlistenedSelectedTrack(audiobookId)
-            ?: audiobookDao.getFirstSelectedTrack(audiobookId)
+        return audiobookDao.getCurrentTrackForAudiobook(audiobookId)
     }
 
     suspend fun scanDirectory(treeUri: Uri): ScanSummary {

@@ -174,18 +174,27 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         savePositionJob?.cancel()
-        currentMediaQueueId()?.let { mediaQueueId ->
-            val mediaId = mediaQueueId.toMediaId()
-            val pos = resolveMeaningfulPlaybackPosition(
-                currentPositionMs = player.currentPosition,
-                lastSignificantPositionMs = lastSignificantPositionMs.takeIf { lastSignificantMediaId == mediaId },
-                allowExplicitZero = lastSignificantMediaId == mediaId && lastSignificantPositionMs == 0L
-            ) ?: return@let
-            runCatching {
-                runBlocking(Dispatchers.IO) {
-                    when (mediaQueueId) {
-                        is MediaQueueId.Episode -> episodeDao.updatePlaybackPosition(mediaQueueId.episodeId, pos)
-                        is MediaQueueId.Audiobook -> audiobookDao.updateTrackProgress(mediaQueueId.trackId, positionMs = pos, isListened = false)
+        if (player.playbackState != Player.STATE_ENDED && player.playbackState != Player.STATE_IDLE) {
+            currentMediaQueueId()?.let { mediaQueueId ->
+                val mediaId = mediaQueueId.toMediaId()
+                val pos = resolveMeaningfulPlaybackPosition(
+                    currentPositionMs = player.currentPosition,
+                    lastSignificantPositionMs = lastSignificantPositionMs.takeIf { lastSignificantMediaId == mediaId },
+                    allowExplicitZero = lastSignificantMediaId == mediaId && lastSignificantPositionMs == 0L
+                ) ?: return@let
+                val updatedAtMs = System.currentTimeMillis()
+                runCatching {
+                    runBlocking(Dispatchers.IO) {
+                        when (mediaQueueId) {
+                            is MediaQueueId.Episode -> episodeDao.updatePlaybackPosition(mediaQueueId.episodeId, pos)
+                            is MediaQueueId.Audiobook -> audiobookDao.saveTrackPlaybackState(
+                                audiobookId = mediaQueueId.audiobookId,
+                                trackId = mediaQueueId.trackId,
+                                positionMs = pos,
+                                isListened = false,
+                                updatedAtMs = updatedAtMs
+                            )
+                        }
                     }
                 }
             }
@@ -290,6 +299,14 @@ class PlaybackService : MediaSessionService() {
 
             // Capture pre-prepare state because setMediaItems/prepare transitions STATE_ENDED -> STATE_BUFFERING.
             val wasEnded = player.playbackState == Player.STATE_ENDED
+            val liveSameItemPositionMs = if (
+                currentMediaId == currentTrack.toMediaId() &&
+                player.mediaItemCount > 0 &&
+                player.playerError == null &&
+                !wasEnded
+            ) {
+                player.currentPosition.takeIf { it > 0L }
+            } else null
 
             // Rebuild sliding window [Current, Next] in ExoPlayer
             if (shouldSavePositionBeforeQueueRebuild(
@@ -303,7 +320,7 @@ class PlaybackService : MediaSessionService() {
             }
 
             player.removeListener(playerListener)
-            val initialPos = seekPositionMs ?: currentTrack.initialPositionMs
+            val initialPos = seekPositionMs ?: liveSameItemPositionMs ?: currentTrack.initialPositionMs
             rememberSignificantPosition(currentTrack.toMediaId(), initialPos)
 
             val mediaItems = listOfNotNull(currentTrack.toMediaItem(), window.next?.toMediaItem())
@@ -335,6 +352,13 @@ class PlaybackService : MediaSessionService() {
                 }
                 withContext(NonCancellable) {
                     persistSerializedQueueItemId(activeQueueItemMutex, appSettingsDataStore) { activeQueueId }
+                    if (currentTrack is PlaybackTrack.AudiobookChapterTrack) {
+                        audiobookDao.activateTrackForPlayback(
+                            audiobookId = currentTrack.audiobook.id,
+                            trackId = currentTrack.track.id,
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                    }
                 }
             } else {
                 savePositionJob?.cancel()
@@ -367,6 +391,13 @@ class PlaybackService : MediaSessionService() {
                     serviceScope.launch {
                         persistSerializedQueueItemId(activeQueueItemMutex, appSettingsDataStore) {
                             currentMediaQueueId()?.toQueueItemId() ?: queueId.toQueueItemId()
+                        }
+                        val activeQueueId = currentMediaQueueId()
+                        if (activeQueueId == queueId &&
+                            activeQueueId is MediaQueueId.Audiobook &&
+                            !completedEpisodeTracker.isMediaCompleted(activeQueueId.toMediaId())
+                        ) {
+                            activateAudiobookTrackInDb(activeQueueId.audiobookId, activeQueueId.trackId)
                         }
                     }
                 }
@@ -411,7 +442,12 @@ class PlaybackService : MediaSessionService() {
                             withContext(Dispatchers.IO) {
                                 when (oldQueueId) {
                                     is MediaQueueId.Episode -> episodeDao.updatePlaybackPosition(oldQueueId.episodeId, oldPosition.positionMs)
-                                    is MediaQueueId.Audiobook -> audiobookDao.updateTrackProgress(oldQueueId.trackId, positionMs = oldPosition.positionMs, isListened = false)
+                                    is MediaQueueId.Audiobook -> audiobookDao.updateTrackProgressWithTimestamp(
+                                        trackId = oldQueueId.trackId,
+                                        positionMs = oldPosition.positionMs,
+                                        isListened = false,
+                                        updatedAtMs = System.currentTimeMillis()
+                                    )
                                 }
                             }
                         }
@@ -451,9 +487,13 @@ class PlaybackService : MediaSessionService() {
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && finishedMediaId != null) {
                 handleTrackCompleted(finishedMediaId, nextMediaId)
             } else if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK && nextMediaId != null) {
+                val nextQueueId = MediaQueueId.fromMediaId(nextMediaId)
                 serviceScope.launch {
                     persistSerializedQueueItemId(activeQueueItemMutex, appSettingsDataStore) {
                         currentMediaQueueId()?.toQueueItemId()
+                    }
+                    if (nextQueueId is MediaQueueId.Audiobook) {
+                        activateAudiobookTrackInDb(nextQueueId.audiobookId, nextQueueId.trackId)
                     }
                     reconcileQueueWithDatabase()
                 }
@@ -527,8 +567,9 @@ class PlaybackService : MediaSessionService() {
 
         val durMs = player.duration
         val durSec = if (durMs > 0L) durMs / 1000L else 0L
+        val updatedAtMs = System.currentTimeMillis()
 
-        withContext(Dispatchers.IO) {
+        withContext(NonCancellable + Dispatchers.IO) {
             when (mediaQueueId) {
                 is MediaQueueId.Episode -> {
                     episodeDao.updatePlaybackPosition(mediaQueueId.episodeId, pos)
@@ -537,7 +578,13 @@ class PlaybackService : MediaSessionService() {
                     }
                 }
                 is MediaQueueId.Audiobook -> {
-                    audiobookDao.updateTrackProgress(mediaQueueId.trackId, positionMs = pos, isListened = false)
+                    audiobookDao.saveTrackPlaybackState(
+                        audiobookId = mediaQueueId.audiobookId,
+                        trackId = mediaQueueId.trackId,
+                        positionMs = pos,
+                        isListened = false,
+                        updatedAtMs = updatedAtMs
+                    )
                 }
             }
         }
@@ -555,11 +602,24 @@ class PlaybackService : MediaSessionService() {
         smartListeningManager.cleanupEpisodeFile(episodeId)
     }
 
+    private suspend fun activateAudiobookTrackInDb(audiobookId: Long, trackId: Long) {
+        withContext(NonCancellable + Dispatchers.IO) {
+            audiobookDao.activateTrackForPlayback(
+                audiobookId = audiobookId,
+                trackId = trackId,
+                updatedAtMs = System.currentTimeMillis()
+            )
+        }
+    }
+
     private suspend fun completeAudiobookTrack(audiobookId: Long, trackId: Long) {
-        withContext(Dispatchers.IO) {
-            audiobookDao.updateTrackProgress(trackId, positionMs = 0L, isListened = true)
-            val unlistened = audiobookDao.getFirstUnlistenedSelectedTrack(audiobookId)
-            if (unlistened == null) {
+        withContext(NonCancellable + Dispatchers.IO) {
+            val nextTrack = audiobookDao.completeTrackAndAdvanceCurrent(
+                audiobookId = audiobookId,
+                completedTrackId = trackId,
+                updatedAtMs = System.currentTimeMillis()
+            )
+            if (nextTrack == null) {
                 // Entire audiobook complete! (ABK-10)
                 playlistRepository.removeAudiobookFromPlaylist(audiobookId)
                 audiobookDao.resetAudiobookProgress(audiobookId)

@@ -262,7 +262,7 @@ fun HomeRoute(
         )
     }
 
-    if (showChaptersModal && currentPlayingEpisode != null) {
+    if (showChaptersModal && currentPlayingEpisode?.isAudiobook == true && currentPlayingEpisode.audiobookId != null) {
         val activeTrackId = if (playbackState.currentEpisodeId == currentPlayingEpisode.id && playbackState.currentTrackId != null) {
             playbackState.currentTrackId
         } else {
@@ -286,8 +286,15 @@ fun HomeRoute(
                         player.getMediaItemAt(it).mediaId == targetMediaId
                     }
                     if (existingIndex != null) {
-                        player.seekTo(existingIndex, track.playbackPositionMs)
-                        player.prepareIfNeededAndPlay()
+                        val isAlreadyCurrent = existingIndex == player.currentMediaItemIndex
+                        if (isAlreadyCurrent && playbackIntentActive(player.playWhenReady, player.playerError != null)) {
+                            player.pause()
+                        } else if (isAlreadyCurrent) {
+                            player.prepareIfNeededAndPlay()
+                        } else {
+                            player.seekTo(existingIndex, track.playbackPositionMs)
+                            player.prepareIfNeededAndPlay()
+                        }
                     } else {
                         val targetId = "audiobook:${currentPlayingEpisode.audiobookId}:${track.id}"
                         val command = androidx.media3.session.SessionCommand(

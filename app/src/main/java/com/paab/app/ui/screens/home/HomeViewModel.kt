@@ -211,7 +211,7 @@ class HomeViewModel @Inject constructor(
     }
 
     fun getTracksForAudiobook(audiobookId: Long): kotlinx.coroutines.flow.Flow<List<com.paab.app.data.local.entity.AudiobookTrackEntity>> =
-        audiobookRepository.getTracksForAudiobookFlow(audiobookId)
+        audiobookRepository.getSelectedTracksForAudiobookFlow(audiobookId)
 }
 
 data class HomeUiState(

@@ -32,5 +32,6 @@ data class AudiobookTrackEntity(
     val isListened: Boolean = false,
     val isAvailable: Boolean = true,
     val fileSizeBytes: Long = 0,
-    val lastModifiedMs: Long = 0
+    val lastModifiedMs: Long = 0,
+    val lastUpdatedMs: Long = 0
 )

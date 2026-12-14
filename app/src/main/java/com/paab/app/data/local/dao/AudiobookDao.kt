@@ -5,6 +5,7 @@ import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import androidx.room.Upsert
 import com.paab.app.data.local.entity.AudiobookEntity
@@ -88,6 +89,35 @@ interface AudiobookDao {
     @Query("UPDATE audiobook_tracks SET playbackPositionMs = :positionMs, isListened = :isListened WHERE id = :trackId")
     suspend fun updateTrackProgress(trackId: Long, positionMs: Long, isListened: Boolean)
 
+    @Query("UPDATE audiobook_tracks SET playbackPositionMs = :positionMs, isListened = :isListened, lastUpdatedMs = :updatedAtMs WHERE id = :trackId")
+    suspend fun updateTrackProgressWithTimestamp(trackId: Long, positionMs: Long, isListened: Boolean, updatedAtMs: Long)
+
+    @Query("UPDATE audiobook_tracks SET isListened = 0, lastUpdatedMs = :updatedAtMs WHERE id = :trackId")
+    suspend fun markTrackActiveForPlayback(trackId: Long, updatedAtMs: Long)
+
+    @Query("UPDATE audiobooks SET currentTrackId = :trackId WHERE id = :audiobookId")
+    suspend fun setCurrentTrackId(audiobookId: Long, trackId: Long?)
+
+    @Transaction
+    suspend fun saveTrackPlaybackState(
+        audiobookId: Long,
+        trackId: Long,
+        positionMs: Long,
+        isListened: Boolean,
+        updatedAtMs: Long
+    ) {
+        updateTrackProgressWithTimestamp(trackId, positionMs, isListened, updatedAtMs)
+        if (!isListened) {
+            setCurrentTrackId(audiobookId, trackId)
+        }
+    }
+
+    @Transaction
+    suspend fun activateTrackForPlayback(audiobookId: Long, trackId: Long, updatedAtMs: Long) {
+        setCurrentTrackId(audiobookId, trackId)
+        markTrackActiveForPlayback(trackId, updatedAtMs)
+    }
+
     @Query("UPDATE audiobook_tracks SET isAvailable = :isAvailable WHERE id = :trackId")
     suspend fun updateTrackAvailability(trackId: Long, isAvailable: Boolean)
 
@@ -160,12 +190,40 @@ interface AudiobookDao {
     """)
     suspend fun deleteEmptyAudiobookPlaylistItems()
 
-    // Invariant: currentTrack = первая незаслушанная выбранная глава, или первая выбранная глава, если все прослушаны
+    // Invariant (aligned with mda ListQueue):
+    // 1) Explicit active chapter on audiobooks.currentTrackId (if selected, available, unlistened)
+    // 2) Most recently played selected unlistened chapter (lastUpdatedMs DESC)
+    // 3) First unlistened selected chapter (trackNumber ASC)
+    // 4) Fallback to first selected chapter if all are listened
+    @Query("""
+        SELECT t.* FROM audiobook_tracks t
+        INNER JOIN audiobook_playlist_tracks pt ON t.id = pt.trackId
+        INNER JOIN audiobooks a ON a.id = pt.audiobookId
+        WHERE pt.audiobookId = :audiobookId
+          AND t.id = a.currentTrackId
+          AND t.isListened = 0
+          AND t.isAvailable = 1
+        LIMIT 1
+    """)
+    suspend fun getExplicitCurrentSelectedTrack(audiobookId: Long): AudiobookTrackEntity?
+
+    @Query("""
+        SELECT t.* FROM audiobook_tracks t
+        INNER JOIN audiobook_playlist_tracks pt ON t.id = pt.trackId
+        WHERE pt.audiobookId = :audiobookId
+          AND t.isListened = 0
+          AND t.isAvailable = 1
+          AND t.lastUpdatedMs > 0
+        ORDER BY t.lastUpdatedMs DESC, t.trackNumber ASC, t.id ASC
+        LIMIT 1
+    """)
+    suspend fun getMostRecentlyPlayedSelectedTrack(audiobookId: Long): AudiobookTrackEntity?
+
     @Query("""
         SELECT t.* FROM audiobook_tracks t
         INNER JOIN audiobook_playlist_tracks pt ON t.id = pt.trackId
         WHERE pt.audiobookId = :audiobookId AND t.isListened = 0 AND t.isAvailable = 1
-        ORDER BY t.trackNumber ASC
+        ORDER BY t.trackNumber ASC, t.id ASC
         LIMIT 1
     """)
     suspend fun getFirstUnlistenedSelectedTrack(audiobookId: Long): AudiobookTrackEntity?
@@ -173,18 +231,57 @@ interface AudiobookDao {
     @Query("""
         SELECT t.* FROM audiobook_tracks t
         INNER JOIN audiobook_playlist_tracks pt ON t.id = pt.trackId
+        WHERE pt.audiobookId = :audiobookId AND t.isListened = 0 AND t.isAvailable = 1
+        ORDER BY
+            CASE WHEN t.trackNumber > COALESCE((SELECT trackNumber FROM audiobook_tracks WHERE id = :completedTrackId), 0) THEN 0 ELSE 1 END,
+            t.trackNumber ASC,
+            t.id ASC
+        LIMIT 1
+    """)
+    suspend fun getNextUnlistenedSelectedTrackAfter(audiobookId: Long, completedTrackId: Long): AudiobookTrackEntity?
+
+    @Query("""
+        SELECT t.* FROM audiobook_tracks t
+        INNER JOIN audiobook_playlist_tracks pt ON t.id = pt.trackId
         WHERE pt.audiobookId = :audiobookId AND t.isAvailable = 1
-        ORDER BY t.trackNumber ASC
+        ORDER BY t.trackNumber ASC, t.id ASC
         LIMIT 1
     """)
     suspend fun getFirstSelectedTrack(audiobookId: Long): AudiobookTrackEntity?
 
+    @Transaction
     suspend fun getCurrentTrackForAudiobook(audiobookId: Long): AudiobookTrackEntity? {
-        return getFirstUnlistenedSelectedTrack(audiobookId) ?: getFirstSelectedTrack(audiobookId)
+        return getExplicitCurrentSelectedTrack(audiobookId)
+            ?: getMostRecentlyPlayedSelectedTrack(audiobookId)
+            ?: getFirstUnlistenedSelectedTrack(audiobookId)
+            ?: getFirstSelectedTrack(audiobookId)
+    }
+
+    @Transaction
+    suspend fun completeTrackAndAdvanceCurrent(
+        audiobookId: Long,
+        completedTrackId: Long,
+        updatedAtMs: Long
+    ): AudiobookTrackEntity? {
+        updateTrackProgressWithTimestamp(
+            trackId = completedTrackId,
+            positionMs = 0L,
+            isListened = true,
+            updatedAtMs = updatedAtMs
+        )
+        val nextTrack = getNextUnlistenedSelectedTrackAfter(audiobookId, completedTrackId)
+        setCurrentTrackId(audiobookId, nextTrack?.id)
+        return nextTrack
     }
 
     // --- Atomic Progress Reset (ABK-10) ---
 
-    @Query("UPDATE audiobook_tracks SET playbackPositionMs = 0, isListened = 0 WHERE audiobookId = :audiobookId")
-    suspend fun resetAudiobookProgress(audiobookId: Long)
+    @Query("UPDATE audiobook_tracks SET playbackPositionMs = 0, isListened = 0, lastUpdatedMs = 0 WHERE audiobookId = :audiobookId")
+    suspend fun resetAudiobookTracksProgress(audiobookId: Long)
+
+    @Transaction
+    suspend fun resetAudiobookProgress(audiobookId: Long) {
+        resetAudiobookTracksProgress(audiobookId)
+        setCurrentTrackId(audiobookId, null)
+    }
 }

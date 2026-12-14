@@ -499,32 +499,36 @@ class AudiobookStorageScanner internal constructor(
 
         val bookTitle = bookDir.name
         val bookAuthor = authorFallback.ifBlank { "Unknown Author" }
-        val finalDuration = if (totalBookDuration > 0) totalBookDuration else (existingBook?.durationSeconds ?: 0L)
-
-        val bookEntity = AudiobookEntity(
-            id = existingBook?.id ?: 0L,
-            title = bookTitle,
-            author = bookAuthor,
-            folderUri = bookFolderUri,
-            coverUri = coverUriString,
-            durationSeconds = finalDuration,
-            isSingleFile = false,
-            addedAt = existingBook?.addedAt ?: System.currentTimeMillis(),
-            relativePath = relativePath
-        )
-
-        val missingTrackIds = if (!limitExceeded) {
-            existingTracks
-                .filter { it.fileUri !in processedFileUris }
-                .map { it.id }
-        } else {
-            emptyList()
-        }
+        val fallbackDuration = if (totalBookDuration > 0) totalBookDuration else (existingBook?.durationSeconds ?: 0L)
 
         runInTransaction {
-            val bookId = if (existingBook != null) {
+            val freshBook = if (existingBook != null) {
+                audiobookDao.getAudiobookById(existingBook.id) ?: existingBook
+            } else {
+                null
+            }
+            val freshTracksByUri = if (freshBook != null) {
+                audiobookDao.getAllTracksForAudiobook(freshBook.id).associateBy { it.fileUri }
+            } else {
+                emptyMap()
+            }
+            val finalDuration = if (totalBookDuration > 0) totalBookDuration else (freshBook?.durationSeconds ?: fallbackDuration)
+            val bookEntity = AudiobookEntity(
+                id = freshBook?.id ?: 0L,
+                title = bookTitle,
+                author = bookAuthor,
+                folderUri = bookFolderUri,
+                coverUri = coverUriString,
+                durationSeconds = finalDuration,
+                isSingleFile = false,
+                addedAt = freshBook?.addedAt ?: System.currentTimeMillis(),
+                relativePath = relativePath,
+                currentTrackId = freshBook?.currentTrackId
+            )
+
+            val bookId = if (freshBook != null) {
                 audiobookDao.updateAudiobook(bookEntity)
-                existingBook.id
+                freshBook.id
             } else {
                 val insertedId = audiobookDao.insertAudiobook(bookEntity)
                 if (insertedId > 0) insertedId else (audiobookDao.getAudiobookByFolderUri(bookFolderUri)?.id ?: -1L)
@@ -534,10 +538,11 @@ class AudiobookStorageScanner internal constructor(
             val tracksToUpdate = mutableListOf<AudiobookTrackEntity>()
 
             trackScanResults.forEachIndexed { index, result ->
-                val duration = if (result.durationSeconds > 0) result.durationSeconds else (result.existing?.durationSeconds ?: 0L)
-                if (result.existing != null) {
+                val freshExisting = freshTracksByUri[result.trackUriString] ?: result.existing
+                val duration = if (result.durationSeconds > 0) result.durationSeconds else (freshExisting?.durationSeconds ?: 0L)
+                if (freshExisting != null) {
                     tracksToUpdate.add(
-                        result.existing.copy(
+                        freshExisting.copy(
                             title = result.trackTitle,
                             trackNumber = index + 1,
                             durationSeconds = duration,
@@ -562,6 +567,14 @@ class AudiobookStorageScanner internal constructor(
                         )
                     )
                 }
+            }
+
+            val missingTrackIds = if (!limitExceeded && freshBook != null) {
+                freshTracksByUri.values
+                    .filter { it.fileUri !in processedFileUris }
+                    .map { it.id }
+            } else {
+                emptyList()
             }
 
             if (tracksToInsert.isNotEmpty()) {
@@ -631,30 +644,41 @@ class AudiobookStorageScanner internal constructor(
         val title = displayName.substringBeforeLast('.')
         val author = authorFallback.ifBlank { "Unknown Author" }
 
-        val bookEntity = AudiobookEntity(
-            id = existingBook?.id ?: 0L,
-            title = title,
-            author = author,
-            folderUri = fileUri.toString(),
-            coverUri = coverUriString,
-            durationSeconds = duration,
-            isSingleFile = true,
-            addedAt = existingBook?.addedAt ?: System.currentTimeMillis(),
-            relativePath = relativePath
-        )
-
         return runInTransaction {
-            val bookId = if (existingBook != null) {
+            val freshBook = if (existingBook != null) {
+                audiobookDao.getAudiobookById(existingBook.id) ?: existingBook
+            } else {
+                null
+            }
+            val freshTrack = if (freshBook != null) {
+                audiobookDao.getAllTracksForAudiobook(freshBook.id).firstOrNull { it.fileUri == fileUri.toString() } ?: existing
+            } else {
+                existing
+            }
+            val bookEntity = AudiobookEntity(
+                id = freshBook?.id ?: 0L,
+                title = title,
+                author = author,
+                folderUri = fileUri.toString(),
+                coverUri = coverUriString,
+                durationSeconds = duration,
+                isSingleFile = true,
+                addedAt = freshBook?.addedAt ?: System.currentTimeMillis(),
+                relativePath = relativePath,
+                currentTrackId = freshBook?.currentTrackId
+            )
+
+            val bookId = if (freshBook != null) {
                 audiobookDao.updateAudiobook(bookEntity)
-                existingBook.id
+                freshBook.id
             } else {
                 val insertedId = audiobookDao.insertAudiobook(bookEntity)
                 if (insertedId > 0) insertedId else (audiobookDao.getAudiobookByFolderUri(fileUri.toString())?.id ?: -1L)
             }
 
-            if (existing != null) {
+            if (freshTrack != null) {
                 audiobookDao.updateTrack(
-                    existing.copy(
+                    freshTrack.copy(
                         title = title,
                         durationSeconds = duration,
                         fileSizeBytes = fileSize,
