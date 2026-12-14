@@ -36,7 +36,7 @@ if [[ -z "$DEVICE_SERIAL" ]]; then
   done < <(adb devices 2>/dev/null | tr -d '\r' | awk '$2 == "device" {print $1}')
 
   if [[ ${#DEVICES[@]} -eq 0 ]]; then
-    echo "ERROR: No Android emulator/device connected (checked local adb and tcp:192.168.64.1:5037)." >&2
+    echo "ERROR: No Android emulator/device connected (checked local adb and tcp:192.168.64.1:5037). For bridged VM networking, set ADB_SERVER_SOCKET=tcp:<MAC_HOST_LAN_IP>:5037." >&2
     exit 1
   elif [[ ${#DEVICES[@]} -gt 1 ]]; then
     echo "ERROR: Multiple Android devices attached (${DEVICES[*]}). Set ANDROID_SERIAL." >&2

@@ -127,24 +127,24 @@ ANDROID_SERIAL=emulator-5554 ./gradlew connectedDebugAndroidTest
 
 When developing inside the VirtualBuddy macOS VM while running the Android Emulator on the Mac host:
 
-1. **On the Mac host** (start `adb` listening on all interfaces and launch the emulator in background/headless mode so it does not grab focus or block the terminal):
+1. **On the Mac host** (start `adb` listening on all interfaces — ensure macOS firewall restricts LAN access on bridged networks and run `adb kill-server` when finished — and launch the emulator in background/headless mode so it does not grab focus or block the terminal):
    ```bash
    killall -9 adb
    ~/Library/Android/sdk/platform-tools/adb -a -P 5037 start-server
    lsof -nP -iTCP:5037
    # Background with GUI window (logs to /tmp/emulator.log):
-   nohup ~/Library/Android/sdk/emulator/emulator -avd Nexus_5 >/tmp/emulator.log 2>&1 &
+   nohup ~/Library/Android/sdk/emulator/emulator -avd Pixel_9 >/tmp/emulator.log 2>&1 &
    # Or completely headless (for automated E2E runs):
-   nohup ~/Library/Android/sdk/emulator/emulator -avd Nexus_5 -no-window -no-audio >/tmp/emulator.log 2>&1 &
+   nohup ~/Library/Android/sdk/emulator/emulator -avd Pixel_9 -no-window -no-audio >/tmp/emulator.log 2>&1 &
    ```
-2. **Inside the VM** (point `adb` at the host gateway socket and use `./scripts/run-emulator-tests.sh`, since AGP `ddmlib` for `connectedDebugAndroidTest` only checks `127.0.0.1:5037`):
+2. **Inside the VM** (point `adb` at the host socket — `192.168.64.1` for VirtualBuddy NAT or `<MAC_HOST_LAN_IP>` from `ipconfig getifaddr en0` on the Mac host for bridged networking — and use `./scripts/run-emulator-tests.sh`, since AGP `ddmlib` for `connectedDebugAndroidTest` only checks `127.0.0.1:5037`):
    ```bash
    git config core.hooksPath .githooks   # enable standard git pre-push guardrail once per clone
-   export ADB_SERVER_SOCKET=tcp:192.168.64.1:5037
+   export ADB_SERVER_SOCKET=tcp:192.168.64.1:5037   # or tcp:<MAC_HOST_LAN_IP>:5037
    adb devices -l
    ./scripts/run-emulator-tests.sh --baseline   # or ./scripts/run-emulator-tests.sh for full unfiltered suite
    ```
-   *(Note: `ANDROID_ADB_SERVER_HOST` is ignored by newer `adb` builds; use `ADB_SERVER_SOCKET=tcp:192.168.64.1:5037`. The `.githooks/pre-push` script checks a local `.git/.paab_e2e_verified` stamp as a practical guardrail against accidental unverified pushes, not as cryptographic enforcement.)*
+   *(Note: `ANDROID_ADB_SERVER_HOST` is ignored by newer `adb` builds; use `ADB_SERVER_SOCKET=tcp:192.168.64.1:5037` or `ADB_SERVER_SOCKET=tcp:<MAC_HOST_LAN_IP>:5037`. The `.githooks/pre-push` script checks a local `.git/.paab_e2e_verified` stamp as a practical guardrail against accidental unverified pushes, not as cryptographic enforcement.)*
 
 GitHub uses one release workflow on pushes to `main`/`master` and manual dispatch. It runs under JetBrains Runtime 21, executes the unit suite, compiles the Android-test APK, runs Debug/Release lint, and only then assembles and uploads the Release APK. Product version values come from `app/build.gradle.kts`; GitHub run numbers do not override `versionName` or `versionCode`. Connected device tests remain an explicit local/manual gate because the separate emulator workflow was removed by product-owner decision on 2026-07-28.
 
