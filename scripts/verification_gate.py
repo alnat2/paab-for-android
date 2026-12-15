@@ -359,7 +359,13 @@ def main() -> int:
             return 1
 
     if args and args[0] == "--check-pre-push":
-        push_lines = [line for line in sys.stdin.read().splitlines() if line.strip()]
+        # Direct invocations from an interactive shell/PTY have no piped git ref lines
+        # on stdin, so reading until EOF would hang forever.
+        push_lines = (
+            []
+            if sys.stdin.isatty()
+            else [line for line in sys.stdin.read().splitlines() if line.strip()]
+        )
         requires_gate, target_shas = pushed_refs_requiring_verification(repo_root, push_lines)
         if not requires_gate:
             return 0

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import pty
 import shutil
 import stat
 import subprocess
@@ -301,6 +302,41 @@ class VerificationGateTest(unittest.TestCase):
             )
             self.assertNotEqual(toctou_run.returncode, 0)
             self.assertFalse(gate.exists())
+
+    def test_check_pre_push_on_tty_does_not_hang_on_stdin(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, _ = self._init_repo(Path(tmp), with_remote=True)
+
+            (repo / "app" / "build.gradle.kts").write_text("// tty check\n", encoding="utf-8")
+            self._run_git(repo, "add", "app/build.gradle.kts")
+            self._run_git(repo, "commit", "-m", "app tty change")
+
+            def run_on_tty() -> subprocess.CompletedProcess[str]:
+                master_fd, slave_fd = pty.openpty()
+                try:
+                    return subprocess.run(
+                        [sys.executable, str(SCRIPTS_DIR / "verification_gate.py"), "--check-pre-push"],
+                        cwd=repo,
+                        stdin=slave_fd,
+                        text=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        timeout=5,
+                    )
+                finally:
+                    os.close(slave_fd)
+                    os.close(master_fd)
+
+            blocked = run_on_tty()
+            self.assertEqual(blocked.returncode, 1)
+
+            subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "verification_gate.py"), "--write-stamp", "6", "baseline"],
+                cwd=repo,
+                check=True,
+            )
+            allowed = run_on_tty()
+            self.assertEqual(allowed.returncode, 0)
 
 
 if __name__ == "__main__":

@@ -80,6 +80,9 @@ git config core.hooksPath .githooks
 ./scripts/run-emulator-tests.sh --baseline
 # Or full unfiltered suite (writes full stamp when all androidTest pass):
 ./scripts/run-emulator-tests.sh
+# Optional direct pre-push gate check before `git push` (always pass `< /dev/null`
+# so non-TTY/unclosed pipes do not block waiting for git hook ref lines on stdin):
+python3 scripts/verification_gate.py --check-pre-push < /dev/null
 ```
 
 > **Destructive test warning:** Instrumentation tests such as `AudiobookPlaybackE2ETest` call `database.clearAllTables()` and clear settings on `com.paab.app.test` in `@Before` and `@After`. Run only against an emulator or dedicated test device where debug/test app data may be wiped.
