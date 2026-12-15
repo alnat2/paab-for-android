@@ -77,7 +77,8 @@ interface PlaylistDao {
             a.isSingleFile AS isSingleFile,
             a.addedAt AS addedAt,
             a.relativePath AS relativePath,
-            a.currentTrackId AS currentTrackId
+            a.currentTrackId AS currentTrackId,
+            a.isCollection AS isCollection
         FROM playlist_items p
         INNER JOIN audiobooks a ON p.audiobookId = a.id
         ORDER BY p.position ASC
@@ -97,7 +98,8 @@ interface PlaylistDao {
             a.isSingleFile AS isSingleFile,
             a.addedAt AS addedAt,
             a.relativePath AS relativePath,
-            a.currentTrackId AS currentTrackId
+            a.currentTrackId AS currentTrackId,
+            a.isCollection AS isCollection
         FROM playlist_items p
         INNER JOIN audiobooks a ON p.audiobookId = a.id
         ORDER BY p.position ASC

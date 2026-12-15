@@ -21,5 +21,6 @@ data class AudiobookEntity(
     val isSingleFile: Boolean = false,
     val addedAt: Long = System.currentTimeMillis(),
     val relativePath: String = "",
-    val currentTrackId: Long? = null
+    val currentTrackId: Long? = null,
+    val isCollection: Boolean = false
 )

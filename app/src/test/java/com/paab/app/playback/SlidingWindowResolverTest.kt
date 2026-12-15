@@ -315,15 +315,16 @@ class SlidingWindowResolverTest {
     }
 
     @Test
-    fun resolveWindow_audiobookOnFinalChapterWithEarlierUnlistened_returnsEarlierUnlistenedAsNext() {
-        val t1 = createTrack(101L, 10L, "Ch 1", trackNumber = 1, isListened = false)
-        val t2 = createTrack(102L, 10L, "Ch 2", trackNumber = 2, isListened = false)
+    fun resolveWindow_collectionOnFinalChapterWithEarlierUnlistened_returnsEarlierUnlistenedAsNext() {
+        val t1 = createTrack(101L, 10L, "Story 1", trackNumber = 1, isListened = false)
+        val t2 = createTrack(102L, 10L, "Story 2", trackNumber = 2, isListened = false)
         val abk = createAudiobookItem(
             audiobookId = 10L,
-            title = "Wrap Book",
+            title = "Anthology Book",
             position = 0,
             tracks = listOf(t1, t2),
-            currentTrack = t2
+            currentTrack = t2,
+            isCollection = true
         )
         val ep = createEpisodeItem(99L, "Next Episode", position = 1)
 
@@ -337,6 +338,57 @@ class SlidingWindowResolverTest {
         assertNotNull(window.next)
         assertTrue(window.next is PlaybackTrack.AudiobookChapterTrack)
         assertEquals(101L, (window.next as PlaybackTrack.AudiobookChapterTrack).track.id)
+    }
+
+    @Test
+    fun resolveWindow_chapteredNovelOnFinalChapterWithEarlierUnlistened_skipsWrapAroundAndAdvancesToNextItem() {
+        val t1 = createTrack(101L, 10L, "Глава 1", trackNumber = 1, isListened = false)
+        val t2 = createTrack(102L, 10L, "Глава 2", trackNumber = 2, isListened = false)
+        val abk = createAudiobookItem(
+            audiobookId = 10L,
+            title = "Chaptered Novel",
+            position = 0,
+            tracks = listOf(t1, t2),
+            currentTrack = t2,
+            isCollection = false
+        )
+        val ep = createEpisodeItem(99L, "Next Episode", position = 1)
+
+        val window = SlidingWindowResolver.resolveWindow(
+            queue = listOf(abk, ep),
+            preferredTrackId = 102L
+        )
+
+        assertEquals(102L, (window.current as PlaybackTrack.AudiobookChapterTrack).track.id)
+        assertTrue(window.next is PlaybackTrack.EpisodeTrack)
+        assertEquals(99L, (window.next as PlaybackTrack.EpisodeTrack).episode.id)
+
+        val standaloneWindow = SlidingWindowResolver.resolveWindow(
+            queue = listOf(abk),
+            preferredTrackId = 102L
+        )
+        assertEquals(102L, (standaloneWindow.current as PlaybackTrack.AudiobookChapterTrack).track.id)
+        assertNull(standaloneWindow.next)
+    }
+
+    @Test
+    fun resolveWindow_chapteredNovelInMiddle_skipsListenedForwardWithoutWrappingToBeginning() {
+        val t1 = createTrack(101L, 10L, "Глава 1", trackNumber = 1, isListened = false)
+        val t2 = createTrack(102L, 10L, "Глава 2", trackNumber = 2, isListened = false)
+        val t3 = createTrack(103L, 10L, "Глава 3", trackNumber = 3, isListened = true)
+        val t4 = createTrack(104L, 10L, "Глава 4", trackNumber = 4, isListened = false)
+        val abk = createAudiobookItem(
+            audiobookId = 10L,
+            title = "Novel Skip Listened",
+            position = 0,
+            tracks = listOf(t1, t2, t3, t4),
+            currentTrack = t2,
+            isCollection = false
+        )
+
+        val window = SlidingWindowResolver.resolveWindow(queue = listOf(abk), preferredTrackId = 102L)
+        assertEquals(102L, (window.current as PlaybackTrack.AudiobookChapterTrack).track.id)
+        assertEquals(104L, (window.next as PlaybackTrack.AudiobookChapterTrack).track.id)
     }
 
     @Test
@@ -392,7 +444,8 @@ class SlidingWindowResolverTest {
         title: String,
         position: Int,
         tracks: List<AudiobookTrackEntity>,
-        currentTrack: AudiobookTrackEntity? = tracks.firstOrNull()
+        currentTrack: AudiobookTrackEntity? = tracks.firstOrNull(),
+        isCollection: Boolean = false
     ): PlayableItem.AudiobookItem {
         return PlayableItem.AudiobookItem(
             playlistItemId = audiobookId * 100,
@@ -401,7 +454,8 @@ class SlidingWindowResolverTest {
                 id = audiobookId,
                 title = title,
                 author = "Author Name",
-                folderUri = "content://audiobooks/$title"
+                folderUri = "content://audiobooks/$title",
+                isCollection = isCollection
             ),
             selectedTracks = tracks,
             currentTrack = currentTrack

@@ -561,6 +561,19 @@ class PlaybackQueueReconciliationTest {
         assertFalse(shouldPersistAudiobookTrackProgress(track1, track1, isMediaCompleted = true))
     }
 
+    @Test
+    fun isQueueItemPresent_detectsRemovedAndPresentItems() {
+        val queuedEp = episodeItem(episodeId = 10L, position = 0)
+        val queuedBook = audiobookItem(audiobookId = 7L, position = 1)
+        val queue = listOf(queuedEp, queuedBook)
+
+        assertTrue(isQueueItemPresent(queue, MediaQueueId.Episode(10L)))
+        assertTrue(isQueueItemPresent(queue, MediaQueueId.Audiobook(7L, 101L)))
+        assertFalse(isQueueItemPresent(queue, MediaQueueId.Episode(99L)))
+        assertFalse(isQueueItemPresent(queue, MediaQueueId.Audiobook(8L, 201L)))
+        assertFalse(isQueueItemPresent(queue, null))
+    }
+
     private fun episodeItem(episodeId: Long, position: Int) =
         com.paab.app.data.local.model.PlayableItem.EpisodeItem(
             playlistItemId = 100L + episodeId,

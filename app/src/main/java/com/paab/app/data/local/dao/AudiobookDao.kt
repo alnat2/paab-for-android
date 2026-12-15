@@ -246,6 +246,9 @@ interface AudiobookDao {
     """)
     suspend fun getFirstUnlistenedSelectedTrack(audiobookId: Long): AudiobookTrackEntity?
 
+    @Query("SELECT isCollection FROM audiobooks WHERE id = :audiobookId")
+    suspend fun isCollectionBook(audiobookId: Long): Boolean?
+
     @Query("""
         SELECT t.* FROM audiobook_tracks t
         INNER JOIN audiobook_playlist_tracks pt ON t.id = pt.trackId
@@ -257,6 +260,19 @@ interface AudiobookDao {
         LIMIT 1
     """)
     suspend fun getNextUnlistenedSelectedTrackAfter(audiobookId: Long, completedTrackId: Long): AudiobookTrackEntity?
+
+    @Query("""
+        SELECT t.* FROM audiobook_tracks t
+        INNER JOIN audiobook_playlist_tracks pt ON t.id = pt.trackId
+        INNER JOIN audiobook_tracks c ON c.id = :completedTrackId
+        WHERE pt.audiobookId = :audiobookId
+          AND t.isListened = 0
+          AND t.isAvailable = 1
+          AND (t.trackNumber > c.trackNumber OR (t.trackNumber = c.trackNumber AND t.id > c.id))
+        ORDER BY t.trackNumber ASC, t.id ASC
+        LIMIT 1
+    """)
+    suspend fun getNextForwardUnlistenedSelectedTrackAfter(audiobookId: Long, completedTrackId: Long): AudiobookTrackEntity?
 
     @Query("""
         SELECT t.* FROM audiobook_tracks t
@@ -287,7 +303,12 @@ interface AudiobookDao {
             isListened = true,
             updatedAtMs = updatedAtMs
         )
-        val nextTrack = getNextUnlistenedSelectedTrackAfter(audiobookId, completedTrackId)
+        val isCollection = isCollectionBook(audiobookId) ?: false
+        val nextTrack = if (isCollection) {
+            getNextUnlistenedSelectedTrackAfter(audiobookId, completedTrackId)
+        } else {
+            getNextForwardUnlistenedSelectedTrackAfter(audiobookId, completedTrackId)
+        }
         setCurrentTrackId(audiobookId, nextTrack?.id)
         return nextTrack
     }

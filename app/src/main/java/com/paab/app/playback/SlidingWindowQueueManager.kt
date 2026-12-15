@@ -232,8 +232,12 @@ object SlidingWindowResolver {
                         selectedTracks.subList(currentTrackIdx + 1, selectedTracks.size)
                             .firstOrNull { it.isAvailable && !it.isListened }
                     } else null
-                    afterCurrent ?: selectedTracks.subList(0, currentTrackIdx)
-                        .firstOrNull { it.isAvailable && !it.isListened }
+                    afterCurrent ?: if (currentAbkItem.audiobook.isCollection) {
+                        selectedTracks.subList(0, currentTrackIdx)
+                            .firstOrNull { it.isAvailable && !it.isListened }
+                    } else {
+                        null
+                    }
                 } else null
 
                 if (nextChapter != null) {

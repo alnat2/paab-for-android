@@ -39,7 +39,8 @@ object DatabaseModule {
             PaabDatabaseMigrations.MIGRATION_2_3,
             PaabDatabaseMigrations.MIGRATION_3_4,
             PaabDatabaseMigrations.MIGRATION_4_5,
-            PaabDatabaseMigrations.MIGRATION_5_6
+            PaabDatabaseMigrations.MIGRATION_5_6,
+            PaabDatabaseMigrations.MIGRATION_6_7
         )
         .build()
     }

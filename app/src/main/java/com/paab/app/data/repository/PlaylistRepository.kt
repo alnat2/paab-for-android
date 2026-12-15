@@ -136,8 +136,7 @@ class PlaylistRepository(
                 playlistDao.appendAudiobookIfMissing(audiobookId)
                 true
             } else {
-                audiobookDao.clearPlaylistTracksForBook(audiobookId)
-                playlistDao.removeAudiobookFromPlaylist(audiobookId)
+                clearAudiobookFromPlaylistTx(audiobookId)
                 true
             }
         }
@@ -173,6 +172,7 @@ class PlaylistRepository(
     private suspend fun clearAudiobookFromPlaylistTx(audiobookId: Long) {
         audiobookDao.clearPlaylistTracksForBook(audiobookId)
         playlistDao.removeAudiobookFromPlaylist(audiobookId)
+        audiobookDao.resetAudiobookProgress(audiobookId)
     }
 
     suspend fun removeAudiobookFromPlaylist(audiobookId: Long) = withContext(Dispatchers.IO) {
@@ -194,7 +194,6 @@ class PlaylistRepository(
             )
             if (nextTrack == null) {
                 clearAudiobookFromPlaylistTx(audiobookId)
-                audiobookDao.resetAudiobookProgress(audiobookId)
             }
             nextTrack
         }

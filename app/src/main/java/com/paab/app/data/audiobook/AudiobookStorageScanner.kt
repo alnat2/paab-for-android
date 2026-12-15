@@ -499,6 +499,7 @@ class AudiobookStorageScanner internal constructor(
 
         val bookTitle = bookDir.name
         val bookAuthor = authorFallback.ifBlank { "Unknown Author" }
+        val isCollection = isCollectionAudiobook(allAudioFiles.map { it.name })
         val fallbackDuration = if (totalBookDuration > 0) totalBookDuration else (existingBook?.durationSeconds ?: 0L)
 
         runInTransaction {
@@ -519,7 +520,8 @@ class AudiobookStorageScanner internal constructor(
                 coverUri = coverUriString,
                 durationSeconds = finalDuration,
                 isSingleFile = false,
-                relativePath = relativePath
+                relativePath = relativePath,
+                isCollection = isCollection
             ) ?: AudiobookEntity(
                 title = bookTitle,
                 author = bookAuthor,
@@ -528,7 +530,8 @@ class AudiobookStorageScanner internal constructor(
                 durationSeconds = finalDuration,
                 isSingleFile = false,
                 addedAt = System.currentTimeMillis(),
-                relativePath = relativePath
+                relativePath = relativePath,
+                isCollection = isCollection
             )
 
             val bookId = if (freshBook != null) {
@@ -669,7 +672,8 @@ class AudiobookStorageScanner internal constructor(
                 coverUri = coverUriString,
                 durationSeconds = duration,
                 isSingleFile = true,
-                relativePath = relativePath
+                relativePath = relativePath,
+                isCollection = false
             ) ?: AudiobookEntity(
                 title = title,
                 author = author,
@@ -678,7 +682,8 @@ class AudiobookStorageScanner internal constructor(
                 durationSeconds = duration,
                 isSingleFile = true,
                 addedAt = System.currentTimeMillis(),
-                relativePath = relativePath
+                relativePath = relativePath,
+                isCollection = false
             )
 
             val bookId = if (freshBook != null) {
@@ -880,4 +885,26 @@ internal class DefaultDocumentTreeHelper : DocumentTreeHelper {
     override fun buildDocumentUri(treeUri: Uri, docId: String): Uri {
         return DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
     }
+}
+
+private val CHAPTER_NUMBER_REGEX = Regex("\\d+")
+private val CHAPTER_SEPARATOR_REGEX = Regex("[\\s._-]+")
+
+/** Strips extension, digits, and separators so numbered chapter names share one normalized skeleton. */
+internal fun normalizeChapterFileBase(fileName: String): String {
+    return fileName.substringBeforeLast('.')
+        .replace(CHAPTER_NUMBER_REGEX, " ")
+        .replace(CHAPTER_SEPARATOR_REGEX, " ")
+        .trim()
+        .lowercase()
+}
+
+/**
+ * Distinguishes a multi-work anthology/collection from a numbered-chapter novel strictly by filename.
+ * Files that share the same non-numeric skeleton (e.g. "Chapter 1", "Chapter 2") represent a novel;
+ * distinct titles (even with numeric prefixes like "01. Story A", "02. Story B") represent a collection.
+ */
+internal fun isCollectionAudiobook(fileNames: List<String>): Boolean {
+    if (fileNames.size <= 1) return false
+    return fileNames.map(::normalizeChapterFileBase).distinct().size > 1
 }

@@ -919,6 +919,51 @@ class AudiobookStorageScannerTest {
         }
     }
 
+    @Test
+    fun isCollectionAudiobook_distinguishesNumberedNovelsFromCollections() {
+        assertFalse(isCollectionAudiobook(listOf("Глава 1.mp3", "Глава 2.mp3", "Глава 10.mp3")))
+        assertFalse(isCollectionAudiobook(listOf("01.mp3", "02.mp3", "03.mp3")))
+        assertFalse(isCollectionAudiobook(listOf("CD1_01.m4b", "CD2_01.m4b")))
+        assertFalse(isCollectionAudiobook(listOf("Одиночный файл.mp3")))
+
+        assertTrue(isCollectionAudiobook(listOf("Куст Сирени.mp3", "Бег Одиночки.mp3")))
+        assertTrue(isCollectionAudiobook(listOf("01. Куст Сирени.mp3", "02. Бег Одиночки.mp3")))
+        assertTrue(isCollectionAudiobook(listOf("01 - Рассказ о море.mp3", "02 - Зимний вечер.mp3")))
+    }
+
+    @Test
+    fun scanFolder_persistsIsCollectionFlagAcrossScanAndRescan(): Unit = runBlocking {
+        fakeTreeHelper.childrenMap["root"] = listOf(
+            DocumentItem("novel_dir", "Война и мир", "vnd.android.document/directory", 0L, isDirectory = true),
+            DocumentItem("collection_dir", "Сборник", "vnd.android.document/directory", 0L, isDirectory = true)
+        )
+        fakeTreeHelper.childrenMap["novel_dir"] = listOf(
+            DocumentItem("n1", "Глава 1.mp3", "audio/mpeg", 1000L, isDirectory = false, lastModified = 1000L),
+            DocumentItem("n2", "Глава 2.mp3", "audio/mpeg", 1000L, isDirectory = false, lastModified = 1000L)
+        )
+        fakeTreeHelper.childrenMap["collection_dir"] = listOf(
+            DocumentItem("c1", "01. Куст Сирени.mp3", "audio/mpeg", 1000L, isDirectory = false, lastModified = 1000L),
+            DocumentItem("c2", "02. Бег Одиночки.mp3", "audio/mpeg", 1000L, isDirectory = false, lastModified = 1000L)
+        )
+
+        scanner.scanFolder(treeUri)
+
+        val novel = fakeAudiobookDao.upsertedBooks.first { it.title == "Война и мир" }
+        val collection = fakeAudiobookDao.upsertedBooks.first { it.title == "Сборник" }
+        assertFalse(novel.isCollection)
+        assertTrue(collection.isCollection)
+
+        // Rescan after renaming collection files into numbered chapters flips isCollection to false
+        fakeTreeHelper.childrenMap["collection_dir"] = listOf(
+            DocumentItem("c1", "Часть 1.mp3", "audio/mpeg", 1000L, isDirectory = false, lastModified = 2000L),
+            DocumentItem("c2", "Часть 2.mp3", "audio/mpeg", 1000L, isDirectory = false, lastModified = 2000L)
+        )
+        scanner.scanFolder(treeUri)
+
+        val updatedCollection = fakeAudiobookDao.upsertedBooks.first { it.id == collection.id }
+        assertFalse(updatedCollection.isCollection)
+    }
+
     internal class FakeAudiobookDao : AudiobookDao {
         val upsertedBooks = mutableListOf<AudiobookEntity>()
         val insertedTracks = mutableListOf<AudiobookTrackEntity>()
@@ -1046,7 +1091,9 @@ class AudiobookStorageScannerTest {
         override suspend fun getExplicitCurrentSelectedTrack(audiobookId: Long): AudiobookTrackEntity? = null
         override suspend fun getMostRecentlyPlayedSelectedTrack(audiobookId: Long): AudiobookTrackEntity? = null
         override suspend fun getFirstUnlistenedSelectedTrack(audiobookId: Long): AudiobookTrackEntity? = null
+        override suspend fun isCollectionBook(audiobookId: Long): Boolean? = false
         override suspend fun getNextUnlistenedSelectedTrackAfter(audiobookId: Long, completedTrackId: Long): AudiobookTrackEntity? = null
+        override suspend fun getNextForwardUnlistenedSelectedTrackAfter(audiobookId: Long, completedTrackId: Long): AudiobookTrackEntity? = null
         override suspend fun getFirstSelectedTrack(audiobookId: Long): AudiobookTrackEntity? = null
         override suspend fun getCurrentTrackForAudiobook(audiobookId: Long): AudiobookTrackEntity? = null
         override suspend fun resetAudiobookTracksProgress(audiobookId: Long) {}

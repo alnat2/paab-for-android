@@ -55,13 +55,7 @@ class PaabDatabaseMigrationTest {
             ApplicationProvider.getApplicationContext(),
             PaabDatabase::class.java,
             TEST_DATABASE
-        ).addMigrations(
-            PaabDatabaseMigrations.MIGRATION_1_2,
-            PaabDatabaseMigrations.MIGRATION_2_3,
-            PaabDatabaseMigrations.MIGRATION_3_4,
-            PaabDatabaseMigrations.MIGRATION_4_5,
-            PaabDatabaseMigrations.MIGRATION_5_6
-        ).build()
+        ).addMigrations(*ALL_MIGRATIONS).build()
 
         val podcast = database!!.podcastDao().getPodcastById(PODCAST_ID)
         val episode = database!!.episodeDao().getEpisodeById(EPISODE_ID)
@@ -99,13 +93,7 @@ class PaabDatabaseMigrationTest {
             ApplicationProvider.getApplicationContext(),
             PaabDatabase::class.java,
             TEST_DATABASE
-        ).addMigrations(
-            PaabDatabaseMigrations.MIGRATION_1_2,
-            PaabDatabaseMigrations.MIGRATION_2_3,
-            PaabDatabaseMigrations.MIGRATION_3_4,
-            PaabDatabaseMigrations.MIGRATION_4_5,
-            PaabDatabaseMigrations.MIGRATION_5_6
-        ).build()
+        ).addMigrations(*ALL_MIGRATIONS).build()
         val restoredShare = database!!.pendingShareImportDao().getByToken(pendingShare.token)
         assertEquals(ShareImportStatus.COPYING, restoredShare?.status)
         assertEquals(pendingShare.copyPath, restoredShare?.copyPath)
@@ -148,13 +136,7 @@ class PaabDatabaseMigrationTest {
             ApplicationProvider.getApplicationContext(),
             PaabDatabase::class.java,
             TEST_DATABASE
-        ).addMigrations(
-            PaabDatabaseMigrations.MIGRATION_1_2,
-            PaabDatabaseMigrations.MIGRATION_2_3,
-            PaabDatabaseMigrations.MIGRATION_3_4,
-            PaabDatabaseMigrations.MIGRATION_4_5,
-            PaabDatabaseMigrations.MIGRATION_5_6
-        ).build()
+        ).addMigrations(*ALL_MIGRATIONS).build()
 
         val podcast = database!!.podcastDao().getPodcastById(PODCAST_ID)
         val episode = database!!.episodeDao().getEpisodeById(EPISODE_ID)
@@ -210,13 +192,7 @@ class PaabDatabaseMigrationTest {
             ApplicationProvider.getApplicationContext(),
             PaabDatabase::class.java,
             TEST_DATABASE
-        ).addMigrations(
-            PaabDatabaseMigrations.MIGRATION_1_2,
-            PaabDatabaseMigrations.MIGRATION_2_3,
-            PaabDatabaseMigrations.MIGRATION_3_4,
-            PaabDatabaseMigrations.MIGRATION_4_5,
-            PaabDatabaseMigrations.MIGRATION_5_6
-        ).build()
+        ).addMigrations(*ALL_MIGRATIONS).build()
 
         val migratedBook = database!!.audiobookDao().getAudiobookById(10L)
         assertNotNull(migratedBook)
@@ -238,6 +214,48 @@ class PaabDatabaseMigrationTest {
         val current = database!!.audiobookDao().getCurrentTrackForAudiobook(10L)
         assertEquals(102L, current?.id)
         assertEquals(60_000L, current?.playbackPositionMs)
+    }
+
+    @Test
+    fun version6Schema_migratesToVersion7WithoutLosingExistingData() = runBlocking {
+        helper.createDatabase(TEST_DATABASE, 6).apply {
+            insertVersion6AudiobookFixture()
+            close()
+        }
+
+        helper.runMigrationsAndValidate(
+            TEST_DATABASE,
+            7,
+            true,
+            PaabDatabaseMigrations.MIGRATION_6_7
+        ).close()
+
+        database = Room.databaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            PaabDatabase::class.java,
+            TEST_DATABASE
+        ).addMigrations(*ALL_MIGRATIONS).build()
+
+        val migratedBook = database!!.audiobookDao().getAudiobookById(20L)
+        assertNotNull(migratedBook)
+        assertEquals("V6 Audiobook", migratedBook!!.title)
+        assertEquals(201L, migratedBook.currentTrackId)
+        assertEquals(false, migratedBook.isCollection)
+    }
+
+    private fun SupportSQLiteDatabase.insertVersion6AudiobookFixture() {
+        execSQL(
+            """INSERT INTO audiobooks
+               (id, title, author, folderUri, coverUri, durationSeconds, isSingleFile, addedAt, relativePath, currentTrackId)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            arrayOf(20L, "V6 Audiobook", "Author", "content://v6/book", null, 600L, 0, 1_000L, "Author/V6 Audiobook", 201L)
+        )
+        execSQL(
+            """INSERT INTO audiobook_tracks
+               (id, audiobookId, title, fileUri, trackNumber, durationSeconds, playbackPositionMs, isListened, isAvailable, fileSizeBytes, lastModifiedMs, lastUpdatedMs)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            arrayOf(201L, 20L, "Ch 1", "content://v6/book/1.mp3", 1, 300L, 25_000L, 0, 1, 1024L, 100L, 500L)
+        )
     }
 
     private fun SupportSQLiteDatabase.insertVersion5AudiobookFixture() {
@@ -314,5 +332,13 @@ class PaabDatabaseMigrationTest {
         const val TEST_DATABASE = "paab-migration-test"
         const val PODCAST_ID = 101L
         const val EPISODE_ID = 201L
+        val ALL_MIGRATIONS = arrayOf(
+            PaabDatabaseMigrations.MIGRATION_1_2,
+            PaabDatabaseMigrations.MIGRATION_2_3,
+            PaabDatabaseMigrations.MIGRATION_3_4,
+            PaabDatabaseMigrations.MIGRATION_4_5,
+            PaabDatabaseMigrations.MIGRATION_5_6,
+            PaabDatabaseMigrations.MIGRATION_6_7
+        )
     }
 }

@@ -1113,6 +1113,317 @@ class AudiobookPlaybackE2ETest {
     }
 
     @Test
+    fun chapteredNovel_skippedEarlierChapter_finishesAtLastChapterResetsAndReaddsCleanly() {
+        val application = app ?: error("Application not initialized")
+        val ch1File = createTestWavFile(application, "e2e_novel_ch1.wav", durationSeconds = 10)
+        val ch2File = createTestWavFile(application, "e2e_novel_ch2.wav", durationSeconds = 6)
+        val epFile = createTestWavFile(application, "e2e_novel_next_ep.wav", durationSeconds = 10)
+        tempAudioFiles += ch1File
+        tempAudioFiles += ch2File
+        tempAudioFiles += epFile
+
+        val (bookId, ch1Id, ch2Id, epId) = runBlocking(Dispatchers.IO) {
+            val dao = application.database.audiobookDao()
+            val bId = dao.insertAudiobook(
+                AudiobookEntity(
+                    title = "Novel Skip Ending",
+                    author = "Author",
+                    folderUri = "file://${ch1File.parentFile!!.absolutePath}/novel",
+                    durationSeconds = 16L,
+                    isCollection = false
+                )
+            )
+            val t1 = dao.insertTrack(
+                AudiobookTrackEntity(
+                    audiobookId = bId,
+                    title = "Глава 1",
+                    fileUri = Uri.fromFile(ch1File).toString(),
+                    trackNumber = 1,
+                    durationSeconds = 10L,
+                    playbackPositionMs = 3_000L,
+                    lastUpdatedMs = 100L,
+                    isAvailable = true
+                )
+            )
+            val t2 = dao.insertTrack(
+                AudiobookTrackEntity(
+                    audiobookId = bId,
+                    title = "Глава 2",
+                    fileUri = Uri.fromFile(ch2File).toString(),
+                    trackNumber = 2,
+                    durationSeconds = 6L,
+                    isAvailable = true
+                )
+            )
+            val podId = application.database.podcastDao().insert(
+                PodcastEntity(feedUrl = "https://example.com/novel.xml", title = "Novel Next Pod")
+            )
+            val nextEp = application.database.episodeDao().insertEpisode(
+                EpisodeEntity(
+                    podcastId = podId,
+                    guid = "novel-next-ep",
+                    title = "Episode After Novel",
+                    audioUrl = "https://example.com/novel_next.mp3",
+                    isDownloaded = true,
+                    localFilePath = epFile.absolutePath,
+                    durationSeconds = 10L
+                )
+            )
+            application.playlistRepository.addAudiobookToPlaylist(bId)
+            application.playlistRepository.addEpisodeToPlaylist(nextEp)
+            listOf(bId, t1, t2, nextEp)
+        }.let { Quad(it[0], it[1], it[2], it[3]) }
+
+        val activeController = connectMediaController()
+        val ch2MediaId = "audiobook:$bookId:$ch2Id"
+        val nextEpMediaId = "episode:$epId"
+
+        runOnMain {
+            val args = Bundle().apply {
+                putString(PlaybackService.EXTRA_TARGET_ITEM_ID, ch2MediaId)
+                putLong(PlaybackService.EXTRA_SEEK_POSITION_MS, 3_500L)
+            }
+            activeController.sendCustomCommand(
+                SessionCommand(PlaybackService.CUSTOM_COMMAND_PLAY_ITEM, Bundle.EMPTY),
+                args
+            )
+        }
+
+        // SlidingWindow for a novel at its final chapter must preload the next episode, not Ch1
+        waitUntilCondition(timeoutMs = 8_000L) {
+            runOnMain {
+                activeController.isPlaying &&
+                    activeController.currentMediaItem?.mediaId == ch2MediaId &&
+                    activeController.mediaItemCount == 2 &&
+                    activeController.getMediaItemAt(1).mediaId == nextEpMediaId
+            }
+        }
+
+        // Wait for Ch2 to finish and advance to next episode, skipping Ch1 and resetting book progress to 0
+        waitUntilCondition(timeoutMs = 10_000L) {
+            runOnMain {
+                activeController.isPlaying &&
+                    activeController.currentMediaItem?.mediaId == nextEpMediaId
+            }
+        }
+
+        waitUntilCondition(timeoutMs = 5_000L) {
+            runBlocking(Dispatchers.IO) {
+                val track1 = application.database.audiobookDao().getTrackById(ch1Id)
+                val track2 = application.database.audiobookDao().getTrackById(ch2Id)
+                val book = application.database.audiobookDao().getAudiobookById(bookId)
+                !application.playlistRepository.isAudiobookInPlaylist(bookId) &&
+                    book?.currentTrackId == null &&
+                    track1?.playbackPositionMs == 0L && track1.isListened == false &&
+                    track2?.playbackPositionMs == 0L && track2.isListened == false
+            }
+        }
+
+        // Re-adding must start cleanly at Ch1 position 0
+        runBlocking(Dispatchers.IO) {
+            application.playlistRepository.addAudiobookToPlaylist(bookId)
+            val current = application.database.audiobookDao().getCurrentTrackForAudiobook(bookId)
+            assertEquals(ch1Id, current?.id)
+            assertEquals(0L, current?.playbackPositionMs)
+        }
+    }
+
+    @Test
+    fun collectionBook_unfinishedEarlierStory_wrapsAroundAndResumesHalfListenedPosition() {
+        val application = app ?: error("Application not initialized")
+        val story1File = createTestWavFile(application, "e2e_col_story1.wav", durationSeconds = 12)
+        val story2File = createTestWavFile(application, "e2e_col_story2.wav", durationSeconds = 6)
+        tempAudioFiles += story1File
+        tempAudioFiles += story2File
+
+        val (bookId, story1Id, story2Id) = runBlocking(Dispatchers.IO) {
+            val dao = application.database.audiobookDao()
+            val bId = dao.insertAudiobook(
+                AudiobookEntity(
+                    title = "Short Stories Anthology",
+                    author = "Author",
+                    folderUri = "file://${story1File.parentFile!!.absolutePath}/col",
+                    durationSeconds = 18L,
+                    isCollection = true
+                )
+            )
+            val s1 = dao.insertTrack(
+                AudiobookTrackEntity(
+                    audiobookId = bId,
+                    title = "Куст Сирени",
+                    fileUri = Uri.fromFile(story1File).toString(),
+                    trackNumber = 1,
+                    durationSeconds = 12L,
+                    playbackPositionMs = 4_000L,
+                    lastUpdatedMs = 100L,
+                    isAvailable = true
+                )
+            )
+            val s2 = dao.insertTrack(
+                AudiobookTrackEntity(
+                    audiobookId = bId,
+                    title = "Бег Одиночки",
+                    fileUri = Uri.fromFile(story2File).toString(),
+                    trackNumber = 2,
+                    durationSeconds = 6L,
+                    isAvailable = true
+                )
+            )
+            application.playlistRepository.addAudiobookToPlaylist(bId)
+            Triple(bId, s1, s2)
+        }
+
+        val activeController = connectMediaController()
+        val story1MediaId = "audiobook:$bookId:$story1Id"
+        val story2MediaId = "audiobook:$bookId:$story2Id"
+
+        runOnMain {
+            val args = Bundle().apply {
+                putString(PlaybackService.EXTRA_TARGET_ITEM_ID, story2MediaId)
+                putLong(PlaybackService.EXTRA_SEEK_POSITION_MS, 3_500L)
+            }
+            activeController.sendCustomCommand(
+                SessionCommand(PlaybackService.CUSTOM_COMMAND_PLAY_ITEM, Bundle.EMPTY),
+                args
+            )
+        }
+
+        waitUntilCondition(timeoutMs = 8_000L) {
+            runOnMain {
+                activeController.isPlaying &&
+                    activeController.currentMediaItem?.mediaId == story2MediaId &&
+                    activeController.mediaItemCount == 2 &&
+                    activeController.getMediaItemAt(1).mediaId == story1MediaId
+            }
+        }
+
+        // Finishing Story 2 must wrap back to half-listened Story 1 at its saved >= 4_000ms position
+        waitUntilCondition(timeoutMs = 10_000L) {
+            runOnMain {
+                activeController.isPlaying &&
+                    activeController.currentMediaItem?.mediaId == story1MediaId &&
+                    activeController.currentPosition >= 4_000L
+            }
+        }
+
+        runBlocking(Dispatchers.IO) {
+            assertTrue(application.playlistRepository.isAudiobookInPlaylist(bookId))
+            val story2 = application.database.audiobookDao().getTrackById(story2Id)
+            assertTrue(story2?.isListened == true)
+        }
+    }
+
+    @Test
+    fun removedAudiobookWhilePausedInPlayer_resetsProgressAndReaddStartsFromBeginning() {
+        val application = app ?: error("Application not initialized")
+        val ch1File = createTestWavFile(application, "e2e_rem_ch1.wav", durationSeconds = 20)
+        val ch2File = createTestWavFile(application, "e2e_rem_ch2.wav", durationSeconds = 20)
+        val epFile = createTestWavFile(application, "e2e_rem_ep.wav", durationSeconds = 20)
+        tempAudioFiles += ch1File
+        tempAudioFiles += ch2File
+        tempAudioFiles += epFile
+
+        val (bookId, ch1Id, ch2Id) = runBlocking(Dispatchers.IO) {
+            val dao = application.database.audiobookDao()
+            val bId = dao.insertAudiobook(
+                AudiobookEntity(
+                    title = "Removed Book",
+                    author = "Author",
+                    folderUri = "file://${ch1File.parentFile!!.absolutePath}/rem",
+                    durationSeconds = 40L
+                )
+            )
+            val t1 = dao.insertTrack(
+                AudiobookTrackEntity(
+                    audiobookId = bId,
+                    title = "Chapter 1",
+                    fileUri = Uri.fromFile(ch1File).toString(),
+                    trackNumber = 1,
+                    durationSeconds = 20L,
+                    isAvailable = true
+                )
+            )
+            val t2 = dao.insertTrack(
+                AudiobookTrackEntity(
+                    audiobookId = bId,
+                    title = "Chapter 2",
+                    fileUri = Uri.fromFile(ch2File).toString(),
+                    trackNumber = 2,
+                    durationSeconds = 20L,
+                    isAvailable = true
+                )
+            )
+            val podId = application.database.podcastDao().insert(
+                PodcastEntity(feedUrl = "https://example.com/rem.xml", title = "Remaining Pod")
+            )
+            val epId = application.database.episodeDao().insertEpisode(
+                EpisodeEntity(
+                    podcastId = podId,
+                    guid = "rem-ep",
+                    title = "Remaining Episode",
+                    audioUrl = "https://example.com/rem_ep.mp3",
+                    isDownloaded = true,
+                    localFilePath = epFile.absolutePath,
+                    durationSeconds = 20L
+                )
+            )
+            application.playlistRepository.addAudiobookToPlaylist(bId)
+            application.playlistRepository.addEpisodeToPlaylist(epId)
+            Triple(bId, t1, t2)
+        }
+
+        val activeController = connectMediaController()
+        val ch2MediaId = "audiobook:$bookId:$ch2Id"
+        runOnMain {
+            val args = Bundle().apply {
+                putString(PlaybackService.EXTRA_TARGET_ITEM_ID, ch2MediaId)
+                putLong(PlaybackService.EXTRA_SEEK_POSITION_MS, 5_000L)
+            }
+            activeController.sendCustomCommand(
+                SessionCommand(PlaybackService.CUSTOM_COMMAND_PLAY_ITEM, Bundle.EMPTY),
+                args
+            )
+        }
+        waitUntilCondition(timeoutMs = 8_000L) {
+            runOnMain {
+                activeController.isPlaying &&
+                    activeController.currentMediaItem?.mediaId == ch2MediaId &&
+                    activeController.currentPosition >= 5_000L
+            }
+        }
+        runOnMain { activeController.pause() }
+        waitUntilCondition(timeoutMs = 5_000L) {
+            runOnMain { !activeController.isPlaying }
+        }
+
+        // Remove the audiobook while paused at Ch2@5s with another episode in queue
+        runBlocking(Dispatchers.IO) {
+            application.playlistRepository.removeAudiobookFromPlaylist(bookId)
+            application.queueInvalidator.invalidate()
+        }
+
+        // Player reconciles to remaining episode without overwriting Ch2 progress back into DB
+        waitUntilCondition(timeoutMs = 8_000L) {
+            runOnMain {
+                activeController.currentMediaItem?.mediaId?.startsWith("episode:") == true
+            }
+        }
+        runBlocking(Dispatchers.IO) {
+            val track2 = application.database.audiobookDao().getTrackById(ch2Id)
+            val book = application.database.audiobookDao().getAudiobookById(bookId)
+            assertNull(book?.currentTrackId)
+            assertEquals(0L, track2?.playbackPositionMs)
+
+            application.playlistRepository.addAudiobookToPlaylist(bookId)
+            val restored = application.database.audiobookDao().getCurrentTrackForAudiobook(bookId)
+            assertEquals(ch1Id, restored?.id)
+            assertEquals(0L, restored?.playbackPositionMs)
+        }
+    }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+    @Test
     fun homeChaptersModal_tappingCurrentlyPlayingChapter_pausesPlayback() {
         val application = app ?: error("Application not initialized")
         val ch1File = createTestWavFile(application, "e2e_pause_ch1.wav", durationSeconds = 30)

@@ -278,6 +278,7 @@ class PlaylistRepositoryPlayableItemsTest {
         assertTrue(result)
         verify(audiobookDao).clearPlaylistTracksForBook(10L)
         verify(playlistDao).removeAudiobookFromPlaylist(10L)
+        verify(audiobookDao).resetAudiobookProgress(10L)
     }
 
     @Test
@@ -285,6 +286,7 @@ class PlaylistRepositoryPlayableItemsTest {
         repository.removeAudiobookFromPlaylist(15L)
         verify(audiobookDao).clearPlaylistTracksForBook(15L)
         verify(playlistDao).removeAudiobookFromPlaylist(15L)
+        verify(audiobookDao).resetAudiobookProgress(15L)
     }
 
     @Test

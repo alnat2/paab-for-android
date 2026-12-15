@@ -615,7 +615,7 @@ class AudiobookDaoTest {
     @Test
     fun completeTrackAndAdvanceCurrent_wrapsToUnlistenedAndResetsWhenAllDone() = runBlocking {
         val bookId = audiobookDao.insertAudiobook(
-            AudiobookEntity(title = "Advance Book", folderUri = "content://audiobooks/advance")
+            AudiobookEntity(title = "Advance Book", folderUri = "content://audiobooks/advance", isCollection = true)
         )
         val t1 = audiobookDao.insertTrack(
             AudiobookTrackEntity(audiobookId = bookId, title = "Ch 1", fileUri = "1.mp3", trackNumber = 1, isListened = false)
@@ -822,5 +822,78 @@ class AudiobookDaoTest {
         assertFalse(track!!.isListened)
         assertEquals(0L, track.playbackPositionMs)
         assertEquals(0L, track.lastUpdatedMs)
+    }
+
+    @Test
+    fun completeTrackAndAdvanceCurrent_chapteredNovel_skipsListenedForwardAndFinishesAtLastSelected() = runBlocking {
+        val bookId = audiobookDao.insertAudiobook(
+            AudiobookEntity(title = "Novel Book", folderUri = "content://audiobooks/novel", isCollection = false)
+        )
+        val t1 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(audiobookId = bookId, title = "Глава 1", fileUri = "1.mp3", trackNumber = 1, isListened = false)
+        )
+        val t2 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(audiobookId = bookId, title = "Глава 2", fileUri = "2.mp3", trackNumber = 2, isListened = false)
+        )
+        val t3 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(audiobookId = bookId, title = "Глава 3", fileUri = "3.mp3", trackNumber = 3, isListened = true)
+        )
+        val t4 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(audiobookId = bookId, title = "Глава 4", fileUri = "4.mp3", trackNumber = 4, isListened = false)
+        )
+        val t5 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(audiobookId = bookId, title = "Глава 5", fileUri = "5.mp3", trackNumber = 5, isListened = false)
+        )
+        audiobookDao.insertPlaylistTracks(
+            listOf(t1, t2, t3, t4, t5).map { AudiobookPlaylistTrackEntity(audiobookId = bookId, trackId = it) }
+        )
+
+        // Completing Ch2 skips already-listened Ch3 forward and advances to Ch4 (without jumping back to Ch1)
+        val afterCh2 = audiobookDao.completeTrackAndAdvanceCurrent(bookId, t2, updatedAtMs = 1_000L)
+        assertEquals(t4, afterCh2?.id)
+        assertEquals(t4, audiobookDao.getCurrentTrackForAudiobook(bookId)?.id)
+
+        // Finishing last selected Ch5 ends the novel even though Ch1 and Ch4 remain unlistened
+        val afterCh5 = audiobookDao.completeTrackAndAdvanceCurrent(bookId, t5, updatedAtMs = 2_000L)
+        assertNull(afterCh5)
+        assertNull(audiobookDao.getAudiobookById(bookId)?.currentTrackId)
+    }
+
+    @Test
+    fun novelCompletionAndManualRemoval_resetProgressSoReaddStartsAtZero() = runBlocking {
+        val repo = com.paab.app.data.repository.PlaylistRepository(
+            playlistDao = playlistDao,
+            audiobookDao = audiobookDao,
+            database = database
+        )
+        val bookId = audiobookDao.insertAudiobook(
+            AudiobookEntity(title = "Novel Reset Book", folderUri = "content://audiobooks/novel_reset", isCollection = false)
+        )
+        val t1 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(audiobookId = bookId, title = "Глава 1", fileUri = "1.mp3", trackNumber = 1, playbackPositionMs = 20_000L, lastUpdatedMs = 100L)
+        )
+        val t2 = audiobookDao.insertTrack(
+            AudiobookTrackEntity(audiobookId = bookId, title = "Глава 2", fileUri = "2.mp3", trackNumber = 2, playbackPositionMs = 12_000L, lastUpdatedMs = 200L)
+        )
+        repo.addAudiobookToPlaylist(bookId)
+
+        // 1. Finishing final chapter of novel resets all chapters (including skipped Ch1) and removes from queue
+        assertNull(repo.completeAudiobookTrack(bookId, t2, updatedAtMs = 1_000L))
+        assertFalse(playlistDao.isAudiobookInPlaylist(bookId))
+        repo.addAudiobookToPlaylist(bookId)
+        val afterCompletionReadd = audiobookDao.getCurrentTrackForAudiobook(bookId)
+        assertEquals(t1, afterCompletionReadd?.id)
+        assertEquals(0L, afterCompletionReadd?.playbackPositionMs)
+
+        // 2. Manual removal while mid-Ch2 also resets progress so re-adding starts from Ch1 at 0ms
+        audiobookDao.saveTrackPlaybackState(bookId, t2, positionMs = 45_000L, isListened = false, updatedAtMs = 3_000L)
+        repo.removeAudiobookFromPlaylist(bookId)
+        assertFalse(playlistDao.isAudiobookInPlaylist(bookId))
+        assertNull(audiobookDao.getAudiobookById(bookId)?.currentTrackId)
+
+        repo.addAudiobookToPlaylist(bookId)
+        val afterManualReadd = audiobookDao.getCurrentTrackForAudiobook(bookId)
+        assertEquals(t1, afterManualReadd?.id)
+        assertEquals(0L, afterManualReadd?.playbackPositionMs)
     }
 }

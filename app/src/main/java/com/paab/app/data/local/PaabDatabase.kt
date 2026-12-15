@@ -26,7 +26,7 @@ import com.paab.app.data.local.entity.PodcastEntity
         AudiobookTrackEntity::class,
         AudiobookPlaylistTrackEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = true
 )
 @TypeConverters(ShareImportStatusConverter::class)
