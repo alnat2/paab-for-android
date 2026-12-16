@@ -2,7 +2,7 @@
 
 Единый оперативный источник текущего состояния Android-кандидата `paab`.
 
-Последняя редакция: 24 сентября 2026 года.
+Последняя редакция: 16 декабря 2026 года.
 
 ## Активные задачи
 
@@ -50,7 +50,7 @@
     - Извлечение обложек: файлы `cover.jpg` / `folder.jpg` / `.png` в каталоге, fallback на встроенный APIC/covr фрейм через `MediaMetadataRetriever` с кэшированием в `cacheDir/audiobook_covers/`.
     - Извлечение метаданных (длительность, название трека, автор, альбом).
     - Ограничение глубины сканирования до 3 уровней и лимит на 2000 файлов.
-    - Логика Rescan (`ABK-05`): сохранение позиций и прогресса существующих треков, добавление новых, отметка недоступных (`isAvailable = false`) без сброса активной очереди `playlist_items` и `audiobook_playlist_tracks`.
+    - Логика Rescan (`ABK-05`): сохранение позиций и прогресса существующих треков, добавление новых, удаление отсутствующих треков (с каскадной очисткой пустых элементов очереди; отметка `isAvailable = false` ставится только при ошибке воспроизведения по `ABK-05b`) без сброса оставшейся активной очереди `playlist_items` и `audiobook_playlist_tracks`.
   - В `AppSettingsDataStore` и `FakeAppSettingsStore` добавлено поле `audiobooksFolderUri` и метод `setAudiobooksFolderUri`.
   - Создан `AudiobookRepository` для координации сканирования, сохранения настроек и доступа к книгам/главам.
   - Добавлены тесты `NaturalOrderComparatorTest`, `AudiobookRepositoryTest`, расширен `AppSettingsDataStoreTest`.
@@ -89,6 +89,20 @@
 
 ### Очередь следующих этапов (PAAB-ABK)
 Все этапы эпика `PAAB-ABK` (`PAAB-ABK-01` … `PAAB-ABK-07`) успешно завершены и закрыты.
+
+### PAAB-ABK-08 — Персистентность активной главы, правила «роман vs сборник» и сброс прогресса
+- **Статус:** `CLOSED — PASS` (emulator + Room + unit gate; physical phone pending), 16.12.2026.
+- **Что сделано:**
+  - Room доведена до v7 (`MIGRATION_5_6`: `audiobooks.currentTrackId`, `audiobook_tracks.lastUpdatedMs`; `MIGRATION_6_7`: `audiobooks.isCollection`).
+  - В `AudiobookStorageScanner` добавлена классификация по именам файлов `isCollectionAudiobook` / `normalizeChapterFileBase` (роман с главами `isCollection = false` vs сборник произведений `isCollection = true`; одиночные файлы всегда `isCollection = false`), сохранение/очистка `currentTrackId` при рескане и обновление `isCollection`.
+  - В `AudiobookDao`, `SlidingWindowResolver`, `PlaylistRepository` и `PlaybackService` реализованы единые правила:
+    - активная глава (`currentTrackId`) и её позиция переживают паузы, последовательные переходы, выбор в модалке и перезапуск сервиса (с mutex/queue-ID/unlistened-гардами);
+    - прослушанные главы (`isListened = 1`) пропускаются вперёд;
+    - роман (`isCollection = false`) идёт только вперёд и завершается на последней выбранной главе даже при пропуске ранних глав;
+    - сборник (`isCollection = true`) после последнего файла оборачивается сверху к первому недослушанному выбранному рассказу и продолжает с сохранённой позиции, удаляясь только когда прослушаны все выбранные произведения;
+    - при полном завершении книги и при ручном удалении из плейлиста в одной транзакции (`clearAudiobookFromPlaylistTx`) сбрасываются позиции/`isListened`/`lastUpdatedMs`/`currentTrackId`, а `PlaybackService` проверяет наличие книги в плейлисте перед сохранением.
+  - Покрытие: `AudiobookPlaybackE2ETest`, `AudiobookDaoIntegrationTest` (`56/56` `--baseline` на эмуляторе, `352eeaf8`), `AudiobookDaoTest` (на реальной Room SQLite при `b5d54a5`), `SlidingWindowResolverTest`, `PlaybackQueueReconciliationTest`, `AudiobookStorageScannerTest`, `PlaylistRepositoryPlayableItemsTest` (`509` JVM-тестов на `61c676dc`; `PaabDatabaseMigrationTest` с `MIGRATION_5_6`/`MIGRATION_6_7` и `AudiobookDaoTest` не входят в `--baseline` и на `352eeaf8` не перезапускались; физический телефон не проверялся). Источник коммитов: `85ba306`, `b5d54a5`, `61c676dc`, `f1557fd3`, `1e2a2fbb`, `352eeaf8`.
+  - Зафиксировано в `docs/android-user-scenarios.md` (`ABK-02b`, `ABK-05`, `ABK-08`–`ABK-10b`, решения #22–#27, `EV-ABK-PROGRESS`) и `docs/android-delivery-plan.md`.
 
 ## Последняя закрытая задача — PAAB-REL-02
 

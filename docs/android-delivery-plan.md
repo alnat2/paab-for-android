@@ -1,8 +1,8 @@
 # paab Android — delivery plan and quality baseline
 
-Last updated: 2026-09-24 (repository cleanup, EPS-09 evidence synchronized, and verified baseline integration into main)
+Last updated: 2026-12-16 (documented audiobook chapter persistence, novel vs collection rules, Room v7 schema, and release baseline 2.0.5 (7))
 
-Current Android source baseline: `1.0.18 (19)`; standalone architecture (`paab`) with Room local database, direct RSS/OPML engines, Smart Listening, and Jetpack DataStore preferences
+Current Android source baseline: `2.0.5 (7)`; standalone architecture (`paab`) with Room local database, direct RSS/OPML engines, Smart Listening, and Jetpack DataStore preferences
 
 ## Current release closure — 2026-09-23
 
@@ -47,10 +47,10 @@ If the sources disagree or required information is absent, stop and ask. Do not 
 | Minimum OS | Android 8.0+ (API 26) |
 | UI language | English |
 | Release package | One release APK with package `com.paab.app`; debug package `com.paab.app.test` |
-| Local Database | Room database v3 (`PaabDatabase`) storing `podcasts`, `episodes`, `audiobooks`, `audiobook_tracks`, `audiobook_playlist_tracks`, and polymorphic `playlist_items` |
+| Local Database | Room database v7 (`PaabDatabase`, migrations `1->7`) storing `podcasts`, `episodes`, `pending_share_imports`, `audiobooks` (including `currentTrackId`, `isCollection`), `audiobook_tracks` (including `lastUpdatedMs`), `audiobook_playlist_tracks`, and polymorphic `playlist_items` |
 | Preferences | Jetpack DataStore (`AppSettingsDataStore`) for Theme, podcast & audiobook playback speeds (1.3x / 1.0x defaults), Auto refresh, and SOCKS5 proxy profiles |
 | Feed & OPML Engines | Direct RSS 2.0 / Atom parser (`RssFeedParser`) and OPML import/export (`OpmlParser`) |
-| Audiobook Engine | Standalone SAF scanner (`OpenDocumentTree` via direct `ContentResolver.query`) with natural sort, cover extraction, dynamic 2-track sliding window Media3 gapless playback, and strictly read-only asset guarantee |
+| Audiobook Engine | Standalone SAF scanner (`OpenDocumentTree` via direct `ContentResolver.query`) with natural sort, cover extraction, filename-based chaptered novel (`isCollection = false`) vs multi-work collection (`isCollection = true`) classification, active chapter (`currentTrackId`) + position persistence across restarts/rescans, dynamic 2-track sliding window Media3 gapless playback, atomic progress reset on completion/removal, and strictly read-only asset guarantee |
 | Network & Proxy | OkHttp with HTTP/HTTPS cleartext support (e.g. for Radio-T) and configurable Direct/SOCKS5 proxy (`ProxyHttpClientFactory`) supporting multiple saved profiles and credentials |
 | Smart Listening | Fully automatic background downloading and cleanup through `SmartListeningManager`; strictly prohibited from deleting or modifying local audiobook files |
 | Default start route | Podcasts (Subscriptions) |
@@ -154,7 +154,7 @@ GitHub uses one release workflow on pushes to `main`/`master` and manual dispatc
 - Every production APK installed for product-owner testing or handed off as a new build receives a new patch `versionName`.
 - `versionCode` increases by exactly one for every such build and is never reused, even when the preceding APK was not publicly released.
 - A version bump is committed with the changes included in that APK, so an installed version can be traced to one source revision.
-- Current build: `1.0.50 (51)`.
+- Current build: `2.0.5 (7)`.
 
 ### Current active backlog
 
