@@ -1,4 +1,6 @@
+import java.io.File
 import java.security.KeyStore
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
@@ -8,7 +10,21 @@ plugins {
     alias(libs.plugins.kotlin.kapt)
 }
 
-fun env(name: String): String? = System.getenv(name)?.takeIf { it.isNotBlank() }
+val localSigningProperties = Properties().apply {
+    val propsFile = rootProject.file("local.properties")
+    if (propsFile.exists()) {
+        propsFile.inputStream().use(::load)
+    }
+}
+
+fun signingProp(name: String): String? =
+    System.getenv(name)?.takeIf { it.isNotBlank() }
+        ?: localSigningProperties.getProperty(name)?.takeIf { it.isNotBlank() }
+
+fun resolveReleaseKeystoreFile(path: String): File {
+    val candidate = File(path)
+    return if (candidate.isAbsolute) candidate else rootProject.file(path)
+}
 
 val releaseSigningKeys = listOf(
     "PAAB_RELEASE_STORE_FILE",
@@ -16,7 +32,7 @@ val releaseSigningKeys = listOf(
     "PAAB_RELEASE_KEY_ALIAS",
     "PAAB_RELEASE_KEY_PASSWORD",
 )
-val releaseSigning = releaseSigningKeys.associateWith(::env)
+val releaseSigning = releaseSigningKeys.associateWith(::signingProp)
 
 configurations.all {
     resolutionStrategy.eachDependency {
@@ -37,42 +53,37 @@ android {
         applicationId = "com.paab.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "2.0.2"
+        versionCode = 5
+        versionName = "2.0.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
-        create("release") {
-            storeFile = releaseSigning["PAAB_RELEASE_STORE_FILE"]?.let(::file)
-            storePassword = releaseSigning["PAAB_RELEASE_STORE_PASSWORD"]
-            keyAlias = releaseSigning["PAAB_RELEASE_KEY_ALIAS"]
-            keyPassword = releaseSigning["PAAB_RELEASE_KEY_PASSWORD"]
-        }
-        create("localRelease") {
+        getByName("debug") {
             storeFile = file("debug.keystore")
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
+        }
+        create("release") {
+            storeFile = releaseSigning["PAAB_RELEASE_STORE_FILE"]?.let(::resolveReleaseKeystoreFile)
+            storePassword = releaseSigning["PAAB_RELEASE_STORE_PASSWORD"]
+            keyAlias = releaseSigning["PAAB_RELEASE_KEY_ALIAS"]
+            keyPassword = releaseSigning["PAAB_RELEASE_KEY_PASSWORD"]
         }
     }
 
     buildTypes {
         debug {
             applicationIdSuffix = ".test"
-            signingConfig = signingConfigs.getByName("localRelease")
+            signingConfig = signingConfigs.getByName("debug")
         }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("release")
-        }
-        create("localRelease") {
-            initWith(getByName("release"))
-            matchingFallbacks += listOf("release")
-            signingConfig = signingConfigs.getByName("localRelease")
         }
     }
     compileOptions {
@@ -105,10 +116,9 @@ val validateReleaseSigning = tasks.register("validateReleaseSigning") {
     doLast {
         val missing = releaseSigningKeys.filter { releaseSigning[it] == null }
         check(missing.isEmpty()) {
-            "Release signing is incomplete. Set ${missing.joinToString()} outside Git, " +
-                "or build assembleLocalRelease for the explicitly named local APK."
+            "Release signing is incomplete. Set ${missing.joinToString()} in environment variables or local.properties (outside Git)."
         }
-        val keystore = file(releaseSigning.getValue("PAAB_RELEASE_STORE_FILE")!!)
+        val keystore = resolveReleaseKeystoreFile(releaseSigning.getValue("PAAB_RELEASE_STORE_FILE")!!)
         check(keystore.isFile) { "PAAB_RELEASE_STORE_FILE must point to an existing keystore file." }
         check(keystore.canonicalFile != file("debug.keystore").canonicalFile) {
             "The checked-in debug.keystore cannot sign a distributable release."

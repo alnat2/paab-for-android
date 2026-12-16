@@ -141,9 +141,6 @@ docs/
 # Requires release signing credentials—see docs/android-release-signing.md
 ./gradlew assembleRelease
 
-# Local release build (signed with debug keystore)
-./gradlew assembleLocalRelease
-
 # Run tests
 ./gradlew test              # Unit tests (JVM)
 ./gradlew connectedTest     # Instrumented tests (emulator/device)
@@ -154,8 +151,8 @@ docs/
 # Install debug build on connected device/emulator
 ./gradlew installDebug
 
-# Install local release build
-./gradlew installLocalRelease
+# Install release build (requires release signing credentials)
+./gradlew installRelease
 
 # Install and run activity
 ./gradlew runDebug
@@ -226,16 +223,9 @@ Pre-commit hooks validate code formatting and lint. Never bypass with `--no-veri
 
 ## Release Process
 
-### Local Release
-Build a production-signed APK for distribution (applicationId `com.paab.app`):
-```bash
-./gradlew assembleLocalRelease
-```
-Output: `app/build/outputs/apk/localRelease/app-localRelease.apk`
-
-### Full Release
-To build a distributable release signed with the production keystore:
-1. Set environment variables:
+### Signed Release Build
+To build a distributable release (`com.paab.app`) signed with the production keystore:
+1. Set environment variables (or add the same keys to untracked `local.properties` at the repository root):
    ```bash
    export PAAB_RELEASE_STORE_FILE=/path/to/release.keystore
    export PAAB_RELEASE_STORE_PASSWORD=...
@@ -246,9 +236,9 @@ To build a distributable release signed with the production keystore:
    ```bash
    ./gradlew assembleRelease
    ```
-3. The build will validate signing configuration and produce a minified APK
+3. The build validates the signing configuration (rejecting `app/debug.keystore`) and outputs `app/build/outputs/apk/release/app-release.apk`.
 
-See `docs/android-release-signing.md` for detailed setup.
+GitHub Actions on `main` (`.github/workflows/build-release.yml`) uses the same private signing secrets to verify and upload `paab-release-apk`, while pushing a `v*` tag triggers `.github/workflows/release.yml` to publish a GitHub Release. See `docs/android-release-signing.md` for details.
 
 ---
 

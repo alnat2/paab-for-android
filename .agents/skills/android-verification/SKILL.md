@@ -93,8 +93,8 @@ python3 scripts/verification_gate.py --check-pre-push < /dev/null
 ./scripts/run-emulator-tests.sh com.paab.app.playback.AudiobookPlaybackE2ETest
 ```
 
-### Production Release Build Smoke
-- Note: `assembleRelease` requires private signing env vars (`PAAB_RELEASE_*`). Use `assembleLocalRelease` for local minified release smoke checks unless release signing keys are configured.
+### Production Release Build
+- Note: `assembleRelease` requires private signing credentials (`PAAB_RELEASE_*`) via environment variables or untracked `local.properties`. Without those credentials, run `./gradlew compileReleaseKotlin lintRelease` for release compilation/lint checks, and configure `PAAB_RELEASE_*` whenever building a signed `com.paab.app` APK.
 - Before pushing app code changes to `main`, increment `versionCode` (+1) and patch `versionName` once per logical push (`.agents/rules/versioning.md`).
 
 ---

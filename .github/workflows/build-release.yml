@@ -1,4 +1,4 @@
-name: Android local release build
+name: Android release build
 
 on:
   push:
@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   build:
-    name: Verify and build local APK
+    name: Verify and build release APK
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -33,6 +33,31 @@ jobs:
         with:
           cache-provider: basic
 
+      - name: Validate release secrets and decode keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.PAAB_RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.PAAB_RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.PAAB_RELEASE_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.PAAB_RELEASE_KEY_PASSWORD }}
+        run: |
+          missing=()
+          [[ -z "${KEYSTORE_B64:-}" ]] && missing+=("PAAB_RELEASE_KEYSTORE_BASE64")
+          [[ -z "${STORE_PASS:-}" ]] && missing+=("PAAB_RELEASE_STORE_PASSWORD")
+          [[ -z "${KEY_ALIAS:-}" ]] && missing+=("PAAB_RELEASE_KEY_ALIAS")
+          [[ -z "${KEY_PASS:-}" ]] && missing+=("PAAB_RELEASE_KEY_PASSWORD")
+          if [[ ${#missing[@]} -gt 0 ]]; then
+            echo "::error::Missing required GitHub Secrets: ${missing[*]}"
+            exit 1
+          fi
+
+          keystore_path="${RUNNER_TEMP}/paab-release.jks"
+          printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$keystore_path"
+          chmod 600 "$keystore_path"
+          if [[ ! -s "$keystore_path" ]]; then
+            echo "::error::Decoded release keystore is empty."
+            exit 1
+          fi
+
       - name: Run unit tests and compile Android tests
         run: |
           set -o pipefail
@@ -42,16 +67,29 @@ jobs:
       - name: Run Android lint
         run: ./gradlew lintDebug lintRelease --console=plain
 
-      - name: Build local APK with the existing signing key
-        run: ./gradlew assembleLocalRelease --console=plain
+      - name: Build signed release APK
+        env:
+          PAAB_RELEASE_STORE_FILE: ${{ runner.temp }}/paab-release.jks
+          PAAB_RELEASE_STORE_PASSWORD: ${{ secrets.PAAB_RELEASE_STORE_PASSWORD }}
+          PAAB_RELEASE_KEY_ALIAS: ${{ secrets.PAAB_RELEASE_KEY_ALIAS }}
+          PAAB_RELEASE_KEY_PASSWORD: ${{ secrets.PAAB_RELEASE_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --console=plain
 
-      - name: Verify local APK signature and package
+      - name: Verify release APK signature and package
         run: |
-          apk=app/build/outputs/apk/localRelease/app-localRelease.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" |
-            grep -F 'Signer #1 certificate SHA-256 digest: 61f0b1bb4485fcf4333e005e1adb43115340eb6b63b8f378cce5319430a4d012'
+          apk=app/build/outputs/apk/release/app-release.apk
+          certs="$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk")"
+          echo "$certs"
+          if echo "$certs" | grep -Fq '61f0b1bb4485fcf4333e005e1adb43115340eb6b63b8f378cce5319430a4d012'; then
+            echo "::error::Release APK must not be signed with the checked-in debug certificate."
+            exit 1
+          fi
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" |
             grep -F "package: name='com.paab.app'"
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/paab-release.jks"
 
       - name: Upload reports
         if: always()
@@ -64,9 +102,9 @@ jobs:
             app/build/test-results/
           if-no-files-found: ignore
 
-      - name: Upload local APK
+      - name: Upload release APK
         uses: actions/upload-artifact@v4
         with:
-          name: paab-local-legacy-signed-apk
-          path: app/build/outputs/apk/localRelease/app-localRelease.apk
+          name: paab-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
