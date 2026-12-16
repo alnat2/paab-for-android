@@ -9,7 +9,10 @@ import com.paab.app.data.local.entity.AudiobookTrackEntity
 import com.paab.app.data.local.preferences.FakeAppSettingsStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Before
@@ -95,5 +98,42 @@ class AudiobookRepositoryTest {
     fun resetAudiobookProgress_delegatesToDao(): Unit = runBlocking {
         repository.resetAudiobookProgress(101L)
         verify(audiobookDao).resetAudiobookProgress(101L)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun scanCompletedEvents_emitsOnlyOnSuccessfulScan() = runTest {
+        var eventsCount = 0
+        val job = backgroundScope.launch {
+            repository.scanCompletedEvents.collect { eventsCount++ }
+        }
+        runCurrent()
+
+        // No URI configured -> null -> no event
+        repository.rescanLibrary()
+        runCurrent()
+        assertEquals(0, eventsCount)
+
+        // Error summary -> no event
+        appSettingsStore.setAudiobooksFolderUri("content://audiobooks/my_books")
+        whenever(scanner.scanFolder(any())).thenReturn(ScanSummary(errorMessage = "Permission revoked"))
+        repository.rescanLibrary()
+        runCurrent()
+        assertEquals(0, eventsCount)
+
+        // Successful rescan -> emits event
+        whenever(scanner.scanFolder(any())).thenReturn(ScanSummary(booksScanned = 1, tracksScanned = 2))
+        repository.rescanLibrary()
+        runCurrent()
+        assertEquals(1, eventsCount)
+
+        // Successful scanDirectory -> emits event
+        val uri = mock<Uri>()
+        whenever(uri.toString()).thenReturn("content://audiobooks/new_tree")
+        repository.scanDirectory(uri)
+        runCurrent()
+        assertEquals(2, eventsCount)
+
+        job.cancel()
     }
 }

@@ -5,6 +5,7 @@ import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import com.paab.app.data.audiobook.AudiobookAutoScanManager
 import com.paab.app.data.local.PaabDatabase
 import com.paab.app.data.local.preferences.AppSettingsStore
 import com.paab.app.data.network.ProxyHttpClientFactory
@@ -27,6 +28,7 @@ class PaabApplication : Application(), ImageLoaderFactory, Configuration.Provide
     @Inject lateinit var proxyHttpClientFactory: ProxyHttpClientFactory
     @Inject lateinit var appSettingsDataStore: AppSettingsStore
     @Inject lateinit var smartListeningManager: SmartListeningManager
+    @Inject lateinit var audiobookAutoScanManager: AudiobookAutoScanManager
     @Inject lateinit var autoRefreshScheduler: AutoRefreshScheduler
     @Inject lateinit var shareImportManager: ShareImportManager
     @Inject lateinit var workerFactory: HiltWorkerFactory
@@ -46,6 +48,7 @@ class PaabApplication : Application(), ImageLoaderFactory, Configuration.Provide
         super.onCreate()
         proxyHttpClientFactory.configure(appSettingsDataStore, appScope)
         appScope.launch { smartListeningManager.startObserving() }
+        audiobookAutoScanManager.start()
         shareImportManager.resumePendingImports()
     }
 

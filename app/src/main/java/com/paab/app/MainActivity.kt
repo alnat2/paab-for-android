@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.paab.app.data.audiobook.AudiobookAutoScanManager
 import com.paab.app.data.local.preferences.AppSettingsStore
 import com.paab.app.ui.navigation.AppNavigation
 import com.paab.app.ui.navigation.Screen
@@ -33,6 +34,7 @@ import javax.inject.Inject
 class MainActivity : ComponentActivity() {
     @Inject lateinit var appSettingsDataStore: AppSettingsStore
     @Inject lateinit var shareImportManager: ShareImportManager
+    @Inject lateinit var audiobookAutoScanManager: AudiobookAutoScanManager
     private var lastShareFingerprint: String? = null
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -68,6 +70,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        audiobookAutoScanManager.onAppForegrounded()
     }
 
     override fun onNewIntent(intent: Intent) {

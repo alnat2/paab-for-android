@@ -8,7 +8,11 @@ import com.paab.app.data.local.entity.AudiobookEntity
 import com.paab.app.data.local.entity.AudiobookPlaylistTrackEntity
 import com.paab.app.data.local.entity.AudiobookTrackEntity
 import com.paab.app.data.local.preferences.AppSettingsStore
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -20,6 +24,12 @@ class AudiobookRepository @Inject constructor(
     private val appSettingsStore: AppSettingsStore
 ) {
     val audiobooksFlow: Flow<List<AudiobookEntity>> = audiobookDao.getAllAudiobooksFlow()
+
+    private val _scanCompletedEvents = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    val scanCompletedEvents: SharedFlow<Unit> = _scanCompletedEvents.asSharedFlow()
 
     suspend fun getAllAudiobooks(): List<AudiobookEntity> = audiobookDao.getAllAudiobooks()
 
@@ -52,7 +62,11 @@ class AudiobookRepository @Inject constructor(
 
     suspend fun scanDirectory(treeUri: Uri): ScanSummary {
         appSettingsStore.setAudiobooksFolderUri(treeUri.toString())
-        return scanner.scanFolder(treeUri)
+        val summary = scanner.scanFolder(treeUri)
+        if (summary.errorMessage == null) {
+            _scanCompletedEvents.tryEmit(Unit)
+        }
+        return summary
     }
 
     internal var uriParser: (String) -> Uri = { Uri.parse(it) }
@@ -60,7 +74,11 @@ class AudiobookRepository @Inject constructor(
     suspend fun rescanLibrary(): ScanSummary? {
         val folderUriString = appSettingsStore.settingsFlow.first().audiobooksFolderUri ?: return null
         val treeUri = uriParser(folderUriString)
-        return scanner.scanFolder(treeUri)
+        val summary = scanner.scanFolder(treeUri)
+        if (summary.errorMessage == null) {
+            _scanCompletedEvents.tryEmit(Unit)
+        }
+        return summary
     }
 
     suspend fun scanSingleAudioFile(fileUri: Uri): AudiobookEntity? {
