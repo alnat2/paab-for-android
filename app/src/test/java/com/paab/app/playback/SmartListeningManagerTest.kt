@@ -39,7 +39,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
 import java.io.File
 import java.io.FilterOutputStream
 import java.io.OutputStream
@@ -49,6 +51,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class SmartListeningManagerTest {
+
+    @get:Rule
+    val testTimeout: Timeout = Timeout.seconds(30)
 
     private lateinit var server: MockWebServer
     private lateinit var tempDir: File
@@ -83,9 +88,12 @@ class SmartListeningManagerTest {
 
     @After
     fun tearDown() {
-        runBlocking { manager.stopObserving() }
-        server.shutdown()
-        tempDir.deleteRecursively()
+        try {
+            runBlocking { withTimeout(10_000L) { manager.stopObserving() } }
+        } finally {
+            server.shutdown()
+            tempDir.deleteRecursively()
+        }
     }
 
     // ── Existing tests (updated for DownloadOutcome / CleanupResult API) ──────────────────────

@@ -1,6 +1,8 @@
 import java.io.File
 import java.security.KeyStore
+import java.time.Duration
 import java.util.Properties
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 
 plugins {
     alias(libs.plugins.android.application)
@@ -53,8 +55,8 @@ android {
         applicationId = "com.paab.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "2.0.3"
+        versionCode = 6
+        versionName = "2.0.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -100,6 +102,20 @@ android {
     testOptions {
         unitTests {
             isReturnDefaultValues = true
+            all {
+                it.maxHeapSize = "1024m"
+                it.timeout.set(Duration.ofMinutes(10))
+                it.testLogging {
+                    events("failed", "skipped")
+                    exceptionFormat = TestExceptionFormat.FULL
+                    showExceptions = true
+                    showCauses = true
+                    showStackTraces = true
+                    if (System.getenv("CI") == "true") {
+                        events("started", "passed", "failed", "skipped")
+                    }
+                }
+            }
         }
     }
     sourceSets {

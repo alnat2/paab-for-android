@@ -34,12 +34,15 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
@@ -47,6 +50,9 @@ import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class EpisodeManualActionCleanupTest {
+
+    @get:Rule
+    val testTimeout: Timeout = Timeout.seconds(30)
 
     private val testDispatcher = UnconfinedTestDispatcher()
     private lateinit var tempDir: File
@@ -115,13 +121,18 @@ class EpisodeManualActionCleanupTest {
 
     @After
     fun tearDown() {
-        runBlocking {
-            smartListeningManager.stopObserving()
+        try {
+            runBlocking {
+                withTimeout(10_000L) {
+                    smartListeningManager.stopObserving()
+                }
+            }
+        } finally {
+            homeViewModel.viewModelScope.cancel()
+            subscriptionsViewModel.viewModelScope.cancel()
+            Dispatchers.resetMain()
+            tempDir.deleteRecursively()
         }
-        homeViewModel.viewModelScope.cancel()
-        subscriptionsViewModel.viewModelScope.cancel()
-        Dispatchers.resetMain()
-        tempDir.deleteRecursively()
     }
 
     @Test

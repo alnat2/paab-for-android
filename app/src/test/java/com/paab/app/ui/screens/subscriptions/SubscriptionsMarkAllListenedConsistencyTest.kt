@@ -53,7 +53,9 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -70,6 +72,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SubscriptionsMarkAllListenedConsistencyTest {
+    @get:Rule
+    val testTimeout: Timeout = Timeout.seconds(30)
+
     private lateinit var server: MockWebServer
     private lateinit var directory: File
     private lateinit var store: Store
@@ -97,18 +102,23 @@ class SubscriptionsMarkAllListenedConsistencyTest {
 
     @After
     fun tearDown() {
-        store.bulkGate?.release?.countDown()
-        store.downloadGate?.release?.countDown()
-        store.afterTransactionGate?.release?.countDown()
-        store.cleanupReadGate?.release?.countDown()
-        viewModel.viewModelScope.cancel()
-        runBlocking {
-            manager.stopObserving()
-            queueCollectors.forEach { it.cancel(); it.join() }
+        try {
+            store.bulkGate?.release?.countDown()
+            store.downloadGate?.release?.countDown()
+            store.afterTransactionGate?.release?.countDown()
+            store.cleanupReadGate?.release?.countDown()
+            viewModel.viewModelScope.cancel()
+            runBlocking {
+                withTimeout(TIMEOUT) {
+                    manager.stopObserving()
+                    queueCollectors.forEach { it.cancel(); it.join() }
+                }
+            }
+        } finally {
+            Dispatchers.resetMain()
+            server.shutdown()
+            directory.deleteRecursively()
         }
-        Dispatchers.resetMain()
-        server.shutdown()
-        directory.deleteRecursively()
     }
 
     @Test

@@ -5,6 +5,7 @@ import com.paab.app.data.local.preferences.FakeAppSettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -12,12 +13,17 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URI
 
 class ProxyHttpClientFactoryDynamicTest {
+
+    @get:Rule
+    val testTimeout: Timeout = Timeout.seconds(30)
 
     @Test
     fun createClientReturnsSameSingletonInstance() {
@@ -91,39 +97,43 @@ class ProxyHttpClientFactoryDynamicTest {
     @Test
     fun productionConfigurePath_subscribesToDataStoreAndAppliesInitialAndSubsequentChanges() = runBlocking {
         val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val fakeDataStore = FakeAppSettingsDataStore(
-            AppSettings(
-                isProxyEnabled = true,
-                proxyHost = "10.0.0.1",
-                proxyPort = 9050,
-                proxyType = "SOCKS5"
+        try {
+            val fakeDataStore = FakeAppSettingsDataStore(
+                AppSettings(
+                    isProxyEnabled = true,
+                    proxyHost = "10.0.0.1",
+                    proxyPort = 9050,
+                    proxyType = "SOCKS5"
+                )
             )
-        )
 
-        val factory = ProxyHttpClientFactory()
-        factory.configure(fakeDataStore, testScope)
+            val factory = ProxyHttpClientFactory()
+            factory.configure(fakeDataStore, testScope)
 
-        val client = factory.createClient()
+            val client = factory.createClient()
 
-        // Immediate first select must see initial DataStore proxy setting
-        val initialSelected = client.proxySelector.select(URI.create("https://example.com/feed.xml"))
-        assertEquals(Proxy.Type.SOCKS, initialSelected[0].type())
-        assertEquals(9050, (initialSelected[0].address() as InetSocketAddress).port)
+            // Immediate first select must see initial DataStore proxy setting
+            val initialSelected = client.proxySelector.select(URI.create("https://example.com/feed.xml"))
+            assertEquals(Proxy.Type.SOCKS, initialSelected[0].type())
+            assertEquals(9050, (initialSelected[0].address() as InetSocketAddress).port)
 
-        // Update settings in flow and allow flow collector to process
-        fakeDataStore.stateFlow.value = AppSettings(
-            isProxyEnabled = true,
-            proxyHost = "http-proxy.org",
-            proxyPort = 3128,
-            proxyType = "HTTP"
-        )
-        delay(100)
+            // Update settings in flow and allow flow collector to process
+            fakeDataStore.stateFlow.value = AppSettings(
+                isProxyEnabled = true,
+                proxyHost = "http-proxy.org",
+                proxyPort = 3128,
+                proxyType = "HTTP"
+            )
+            delay(100)
 
-        // Subsequent select sees the updated proxy configuration
-        val updatedSelected = client.proxySelector.select(URI.create("https://example.com/feed.xml"))
-        assertEquals(Proxy.Type.HTTP, updatedSelected[0].type())
-        assertEquals("http-proxy.org", (updatedSelected[0].address() as InetSocketAddress).hostName)
-        assertEquals(3128, (updatedSelected[0].address() as InetSocketAddress).port)
+            // Subsequent select sees the updated proxy configuration
+            val updatedSelected = client.proxySelector.select(URI.create("https://example.com/feed.xml"))
+            assertEquals(Proxy.Type.HTTP, updatedSelected[0].type())
+            assertEquals("http-proxy.org", (updatedSelected[0].address() as InetSocketAddress).hostName)
+            assertEquals(3128, (updatedSelected[0].address() as InetSocketAddress).port)
+        } finally {
+            testScope.cancel()
+        }
     }
 
     @Test

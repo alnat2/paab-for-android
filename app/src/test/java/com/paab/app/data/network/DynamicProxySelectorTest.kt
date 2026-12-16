@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -234,7 +235,7 @@ class DynamicProxySelectorTest {
             proxyType = "SOCKS5"
         ))
 
-        val proxies = selectJob.await()
+        val proxies = withTimeout(5_000L) { selectJob.await() }
         assertEquals(2, proxies.size)
         assertEquals(Proxy.Type.SOCKS, proxies[0].type())
         assertEquals(Proxy.NO_PROXY, proxies[1])

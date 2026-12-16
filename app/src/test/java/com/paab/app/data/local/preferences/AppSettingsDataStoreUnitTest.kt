@@ -6,16 +6,21 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.junit.rules.Timeout
 import java.io.File
 
 class AppSettingsDataStoreUnitTest {
+
+    @get:Rule
+    val testTimeout: Timeout = Timeout.seconds(30)
 
     @get:Rule
     val tempFolder = TemporaryFolder()
@@ -42,7 +47,7 @@ class AppSettingsDataStoreUnitTest {
     }
 
     @Test
-    fun addProxyServer_preservesExistingServers_andPersistsAcrossReopen() = runTest {
+    fun addProxyServer_preservesExistingServers_andPersistsAcrossReopen() = runBlocking {
         val store1 = createStore()
 
         val server1 = ProxyServerConfig(
@@ -78,7 +83,7 @@ class AppSettingsDataStoreUnitTest {
 
         // Cancel store1 scope and wait for cancellation to fully complete
         job.cancel()
-        job.join()
+        withTimeout(5_000L) { job.join() }
 
         // Reopen store on the same file with a new scope to verify persistence
         val newJob = SupervisorJob()
@@ -93,12 +98,12 @@ class AppSettingsDataStoreUnitTest {
             assertEquals(server1, reloaded.activeProxyServer)
         } finally {
             newJob.cancel()
-            newJob.join()
+            withTimeout(5_000L) { newJob.join() }
         }
     }
 
     @Test
-    fun miniPlayerEnabled_defaultsToTrue_andPersistsWhenToggled() = runTest {
+    fun miniPlayerEnabled_defaultsToTrue_andPersistsWhenToggled() = runBlocking {
         val store = createStore()
         val initial = store.settingsFlow.first()
         org.junit.Assert.assertTrue("Default must be true", initial.isMiniPlayerEnabled)

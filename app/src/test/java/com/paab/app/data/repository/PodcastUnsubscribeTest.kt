@@ -20,7 +20,9 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
 import java.io.File
 import java.io.FilterOutputStream
 import java.io.OutputStream
@@ -32,6 +34,9 @@ import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PodcastUnsubscribeTest {
+    @get:Rule
+    val testTimeout: Timeout = Timeout.seconds(30)
+
     private lateinit var server: MockWebServer
     private lateinit var directory: File
     private lateinit var manager: SmartListeningManager
@@ -98,16 +103,21 @@ class PodcastUnsubscribeTest {
     }
 
     @After fun teardown() {
-        releases.forEach { it.countDown() }
-        viewModel.viewModelScope.cancel()
-        val owners = rows.keys.mapNotNull { manager.getPendingDownloadJob(it) }
-        runBlocking {
-            manager.stopObserving()
-            owners.forEach { it.join() }
+        try {
+            releases.forEach { it.countDown() }
+            viewModel.viewModelScope.cancel()
+            val owners = rows.keys.mapNotNull { manager.getPendingDownloadJob(it) }
+            runBlocking {
+                withTimeout(10_000L) {
+                    manager.stopObserving()
+                    owners.forEach { it.join() }
+                }
+            }
+        } finally {
+            server.shutdown()
+            directory.deleteRecursively()
+            Dispatchers.resetMain()
         }
-        server.shutdown()
-        directory.deleteRecursively()
-        Dispatchers.resetMain()
     }
 
     @Test fun unsubscribeBeforeRoomCommit_joinsOwner_andLeavesNoLateStateOrFiles() = runBlocking {

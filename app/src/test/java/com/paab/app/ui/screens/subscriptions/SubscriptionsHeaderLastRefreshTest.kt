@@ -1,5 +1,6 @@
 package com.paab.app.ui.screens.subscriptions
 
+import androidx.lifecycle.viewModelScope
 import com.paab.app.data.local.dao.EpisodeDao
 import com.paab.app.data.local.dao.PlaylistDao
 import com.paab.app.data.local.dao.PodcastDao
@@ -14,22 +15,29 @@ import com.paab.app.playback.SmartListeningManager
 import com.paab.app.testutil.mock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
 import java.time.ZoneId
 import java.time.ZonedDateTime
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SubscriptionsHeaderLastRefreshTest {
+
+    @get:Rule
+    val testTimeout: Timeout = Timeout.seconds(30)
 
     private val testDispatcher = UnconfinedTestDispatcher()
 
@@ -92,15 +100,21 @@ class SubscriptionsHeaderLastRefreshTest {
             appSettingsDataStore = store
         )
 
-        // Initially blank
-        assertNull(vm.state.value.lastRefreshHeaderText)
+        try {
+            // Initially blank
+            assertNull(vm.state.value.lastRefreshHeaderText)
 
-        // Set refresh time to a timestamp in the JVM's system timezone
-        val zoneId = ZoneId.systemDefault()
-        val nowMillis = java.time.LocalDate.now(zoneId).atTime(10, 0).atZone(zoneId).toInstant().toEpochMilli()
-        store.setLastRefreshTime(nowMillis.toString())
+            // Set refresh time to a timestamp in the JVM's system timezone
+            val zoneId = ZoneId.systemDefault()
+            val nowMillis = java.time.LocalDate.now(zoneId).atTime(10, 0).atZone(zoneId).toInstant().toEpochMilli()
+            store.setLastRefreshTime(nowMillis.toString())
 
-        val updatedState = vm.state.first { it.lastRefreshHeaderText != null }
-        assertEquals("Last refresh today at 10:00", updatedState.lastRefreshHeaderText)
+            val updatedState = withTimeout(5_000L) {
+                vm.state.first { it.lastRefreshHeaderText != null }
+            }
+            assertEquals("Last refresh today at 10:00", updatedState.lastRefreshHeaderText)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
     }
 }

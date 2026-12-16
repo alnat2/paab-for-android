@@ -29,7 +29,9 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
 import java.lang.reflect.Proxy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -38,6 +40,9 @@ import java.util.concurrent.atomic.AtomicReference
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SubscriptionsStateConcurrencyTest {
+    @get:Rule
+    val testTimeout: Timeout = Timeout.seconds(30)
+
     private val main = UnconfinedTestDispatcher()
     private val podcasts = MutableStateFlow(listOf(PodcastEntity(id = 1, title = "Original", feedUrl = "https://example.com/feed")))
     private val refreshGate = Gate()
@@ -95,13 +100,16 @@ class SubscriptionsStateConcurrencyTest {
     }
 
     @After
-    fun tearDown() = runBlocking {
-        publicationGate?.release?.countDown()
-        refreshGate.release.countDown()
-        val scopeJob = viewModel.viewModelScope.coroutineContext[kotlinx.coroutines.Job]!!
-        viewModel.viewModelScope.cancel()
-        withTimeout(TIMEOUT) { scopeJob.join() }
-        Dispatchers.resetMain()
+    fun tearDown() {
+        try {
+            publicationGate?.release?.countDown()
+            refreshGate.release.countDown()
+            val scopeJob = viewModel.viewModelScope.coroutineContext[kotlinx.coroutines.Job]!!
+            viewModel.viewModelScope.cancel()
+            runBlocking { withTimeout(TIMEOUT) { scopeJob.join() } }
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 
     @Test

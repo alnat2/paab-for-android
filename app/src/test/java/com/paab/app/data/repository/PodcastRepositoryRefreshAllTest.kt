@@ -23,9 +23,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
+import java.util.concurrent.TimeUnit
 
 class PodcastRepositoryRefreshAllTest {
+
+    @get:Rule
+    val testTimeout: Timeout = Timeout.seconds(30)
 
     private lateinit var server: MockWebServer
 
@@ -98,7 +104,7 @@ class PodcastRepositoryRefreshAllTest {
         val result = repository.refreshAllPodcasts()
 
         assertTrue(result.isSuccess)
-        val request = server.takeRequest()
+        val request = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("\"dlwsnepajq4d299lj\"", request.getHeader("If-None-Match"))
     }
 

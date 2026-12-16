@@ -2,6 +2,7 @@ package com.paab.app.playback
 
 import androidx.media3.common.Player
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -504,7 +505,7 @@ class PlaybackQueueReconciliationTest {
             override suspend fun setActiveQueueItemId(queueItemId: String?) {
                 if (queueItemId == "episode:1") {
                     firstStarted.complete(Unit)
-                    allowFirstFinish.await()
+                    withTimeout(5_000L) { allowFirstFinish.await() }
                 }
                 written += queueItemId
                 super.setActiveQueueItemId(queueItemId)
@@ -514,7 +515,7 @@ class PlaybackQueueReconciliationTest {
         val firstJob = launch {
             persistSerializedQueueItemId(mutex, fakeStore) { "episode:1" }
         }
-        firstStarted.await()
+        withTimeout(5_000L) { firstStarted.await() }
 
         var currentItem = "audiobook:2"
         // UNDISPATCHED starts immediately and parks on mutex.withLock before currentItem mutates.
@@ -526,8 +527,10 @@ class PlaybackQueueReconciliationTest {
         assertEquals(listOf<String?>(), written)
 
         allowFirstFinish.complete(Unit)
-        firstJob.join()
-        secondJob.join()
+        withTimeout(5_000L) {
+            firstJob.join()
+            secondJob.join()
+        }
 
         assertEquals(listOf("episode:1", "audiobook:3"), written)
         assertEquals("audiobook:3", fakeStore.getActiveQueueItemId())

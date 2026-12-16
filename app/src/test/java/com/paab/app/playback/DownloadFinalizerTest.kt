@@ -5,6 +5,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -14,6 +15,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.junit.rules.Timeout
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
@@ -22,6 +24,9 @@ import java.sql.SQLException
 import java.util.concurrent.atomic.AtomicInteger
 
 class DownloadFinalizerTest {
+
+    @get:Rule
+    val testTimeout: Timeout = Timeout.seconds(30)
 
     @get:Rule
     val tempDir = TemporaryFolder()
@@ -289,10 +294,13 @@ class DownloadFinalizerTest {
             DownloadFinalizer.downloadAndFinalize(tempFile, targetFile, infiniteStream)
         }
 
-        streamStarted.await()
-        downloadJob.cancel()
-        unblockStream.complete(Unit)
-        downloadJob.join()
+        try {
+            withTimeout(5_000L) { streamStarted.await() }
+        } finally {
+            downloadJob.cancel()
+            unblockStream.complete(Unit)
+        }
+        withTimeout(5_000L) { downloadJob.join() }
 
         assertFalse("Temp file must be cleaned on coroutine cancellation", tempFile.exists())
         assertFalse("Target file must not exist on cancellation", targetFile.exists())
