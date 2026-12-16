@@ -12,6 +12,7 @@ import com.paab.app.playback.PlaybackQueueInvalidator
 import com.paab.app.testutil.any
 import com.paab.app.testutil.mock
 import com.paab.app.testutil.whenever
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -338,5 +339,129 @@ class AudiobookAutoScanManagerTest {
         advanceTimeBy(30L * 60L * 1000L)
         runCurrent()
         verify(scanner, times(1)).scanFolder(any())
+    }
+
+    @Test
+    fun onAppForegrounded_afterMoreThanTenMinutes_andScanDirectoryResetsCooldown() = runTest {
+        appSettingsStore.setAudiobooksFolderUri("content://audiobooks/root")
+        whenever(audiobookDao.getAllAudiobooks()).thenReturn(emptyList())
+        whenever(scanner.scanFolder(any())).thenReturn(ScanSummary(booksScanned = 1, tracksScanned = 2))
+
+        var extraClockJumpMs = 0L
+        val manager = createManager(clockOffsetMs = { extraClockJumpMs })
+        manager.start()
+        runCurrent()
+        verify(scanner, times(1)).scanFolder(any())
+
+        // > 10 minutes (12 minutes) elapsed while backgrounded: foregrounding triggers scan immediately
+        extraClockJumpMs += 12L * 60L * 1000L
+        manager.onAppForegrounded()
+        runCurrent()
+        verify(scanner, times(2)).scanFolder(any())
+
+        // 4 minutes later, user selects a directory via scanDirectory()
+        advanceTimeBy(4L * 60L * 1000L)
+        val pickedUri = mock<Uri>()
+        whenever(pickedUri.toString()).thenReturn("content://audiobooks/picked")
+        repository.scanDirectory(pickedUri)
+        runCurrent()
+        verify(scanner, times(3)).scanFolder(any())
+
+        // 6 minutes after scanDirectory() (10 minutes since scan 2): periodic scan must NOT run yet
+        advanceTimeBy(6L * 60L * 1000L)
+        runCurrent()
+        verify(scanner, times(3)).scanFolder(any())
+
+        // 4 minutes later (10 minutes since scanDirectory()): periodic scan runs
+        advanceTimeBy(4L * 60L * 1000L)
+        runCurrent()
+        verify(scanner, times(4)).scanFolder(any())
+
+        manager.stop()
+    }
+
+    @Test
+    fun scanError_updatesTimestampSoImmediateForegroundDoesNotRetry() = runTest {
+        appSettingsStore.setAudiobooksFolderUri("content://audiobooks/root")
+        whenever(audiobookDao.getAllAudiobooks()).thenReturn(emptyList())
+        whenever(scanner.scanFolder(any()))
+            .thenReturn(ScanSummary(booksScanned = 1, tracksScanned = 3))
+            .thenThrow(RuntimeException("SAF error"))
+            .thenReturn(ScanSummary(booksScanned = 1, tracksScanned = 3))
+
+        var extraClockJumpMs = 0L
+        val manager = createManager(clockOffsetMs = { extraClockJumpMs })
+        manager.start()
+        runCurrent()
+        verify(scanner, times(1)).scanFolder(any())
+
+        // Jump 12 minutes so lastScanElapsedMs is stale, then fail via onAppForegrounded():
+        // only finally { recordScanTimestamp() } brings lastScanElapsedMs up to 12m.
+        extraClockJumpMs += 12L * 60L * 1000L
+        manager.onAppForegrounded()
+        runCurrent()
+        verify(scanner, times(2)).scanFolder(any())
+
+        // 1 minute after failed scan (13m since t=0): onAppForegrounded() must respect cooldown
+        advanceTimeBy(1L * 60L * 1000L)
+        manager.onAppForegrounded()
+        runCurrent()
+        verify(scanner, times(2)).scanFolder(any())
+
+        // Remaining 9 minutes pass (10m since failed scan): foreground scan retries and succeeds
+        advanceTimeBy(9L * 60L * 1000L)
+        manager.onAppForegrounded()
+        runCurrent()
+        verify(scanner, times(3)).scanFolder(any())
+
+        manager.stop()
+    }
+
+    @Test
+    fun inFlightScan_serializesWithDueForegroundAndSkipsDuplicate() = runTest {
+        appSettingsStore.setAudiobooksFolderUri("content://audiobooks/root")
+        whenever(audiobookDao.getAllAudiobooks()).thenReturn(emptyList())
+
+        val scanStarted = CompletableDeferred<Unit>()
+        val allowScanFinish = CompletableDeferred<Unit>()
+        var rescanCount = 0
+
+        val suspendingRepo = object : AudiobookRepository(audiobookDao, scanner, appSettingsStore) {
+            override suspend fun rescanLibrary(): ScanSummary? {
+                rescanCount++
+                scanStarted.complete(Unit)
+                allowScanFinish.await()
+                return ScanSummary(booksScanned = 1, tracksScanned = 2)
+            }
+        }
+
+        var extraClockJumpMs = 0L
+        val manager = AudiobookAutoScanManager(
+            audiobookRepository = suspendingRepo,
+            appSettingsStore = appSettingsStore,
+            queueInvalidator = queueInvalidator,
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            intervalMs = AudiobookAutoScanManager.DEFAULT_SCAN_INTERVAL_MS,
+            elapsedClockMs = { testScheduler.currentTime + extraClockJumpMs }
+        )
+
+        manager.start()
+        runCurrent()
+        scanStarted.await()
+        assertEquals(1, rescanCount)
+
+        // While initial scan is suspended in flight, clock crosses 10+ minutes and foreground triggers.
+        // onAppForegrounded() must wait on scanMutex instead of launching a parallel scan,
+        // and then skip because finally updated lastScanElapsedMs when the first scan finished.
+        extraClockJumpMs += 12L * 60L * 1000L
+        manager.onAppForegrounded()
+        runCurrent()
+        assertEquals(1, rescanCount)
+
+        allowScanFinish.complete(Unit)
+        runCurrent()
+        assertEquals(1, rescanCount)
+
+        manager.stop()
     }
 }

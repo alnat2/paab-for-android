@@ -18,7 +18,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class AudiobookRepository @Inject constructor(
+open class AudiobookRepository @Inject constructor(
     private val audiobookDao: AudiobookDao,
     private val scanner: AudiobookStorageScanner,
     private val appSettingsStore: AppSettingsStore
@@ -71,7 +71,7 @@ class AudiobookRepository @Inject constructor(
 
     internal var uriParser: (String) -> Uri = { Uri.parse(it) }
 
-    suspend fun rescanLibrary(): ScanSummary? {
+    open suspend fun rescanLibrary(): ScanSummary? {
         val folderUriString = appSettingsStore.settingsFlow.first().audiobooksFolderUri ?: return null
         val treeUri = uriParser(folderUriString)
         val summary = scanner.scanFolder(treeUri)
