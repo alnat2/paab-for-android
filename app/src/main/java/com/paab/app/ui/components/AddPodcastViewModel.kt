@@ -94,6 +94,7 @@ class AddPodcastViewModel @Inject constructor(
     }
 
     fun dismissBanner() {
+        if (_bannerState.value?.type == StatusBannerType.Loading) return
         autoDismissJob?.cancel()
         _bannerState.value = null
     }
@@ -136,8 +137,7 @@ class AddPodcastViewModel @Inject constructor(
         savedStateHandle[MODE_KEY] = mode.name
         _state.value = _state.value.copy(
             mode = mode,
-            errorMessage = null,
-            importResult = null
+            errorMessage = null
         )
     }
 
@@ -145,8 +145,7 @@ class AddPodcastViewModel @Inject constructor(
         savedStateHandle[RSS_URL_KEY] = url
         _state.value = _state.value.copy(
             rssUrl = url,
-            errorMessage = null,
-            importResult = null
+            errorMessage = null
         )
     }
 
@@ -311,8 +310,7 @@ class AddPodcastViewModel @Inject constructor(
             if (result.isSuccess) {
                 val summary = result.getOrThrow()
                 _state.value = _state.value.copy(
-                    isSubmitting = false,
-                    importResult = null
+                    isSubmitting = false
                 )
                 val message = when {
                     summary.skipped == 0 -> "Imported ${summary.imported} podcasts"
@@ -358,15 +356,8 @@ private suspend fun <T> cancellableResult(block: suspend () -> T): Result<T> = t
 data class AddPodcastUiState(
     val isSubmitting: Boolean = false,
     val errorMessage: String? = null,
-    val importResult: OpmlImportResultUi? = null,
     val mode: AddPodcastMode = AddPodcastMode.RssFeedUrl,
     val rssUrl: String = ""
-)
-
-data class OpmlImportResultUi(
-    val imported: Int,
-    val skipped: Int,
-    val errors: List<String> = emptyList()
 )
 
 data class AddPodcastBannerUiState(

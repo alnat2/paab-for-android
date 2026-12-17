@@ -38,6 +38,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import androidx.navigation.NavHostController
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -47,8 +48,10 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.NavType
 import androidx.navigation.navArgument
 import com.paab.app.playback.PlaybackService
+import com.paab.app.ui.components.AddPodcastBannerUiState
 import com.paab.app.ui.components.AddPodcastModal
 import com.paab.app.ui.components.AddPodcastMode
+import com.paab.app.ui.components.AddPodcastUiState
 import com.paab.app.ui.components.AddPodcastViewModel
 import com.paab.app.ui.components.MiniPlayer
 import com.paab.app.ui.components.PaabBottomNav
@@ -235,12 +238,10 @@ fun AppNavigation(
                 HomeRoute(
                     refreshKey = libraryRefreshKey,
                     onAddRssFeed = {
-                        addPodcastViewModel.begin(AddPodcastMode.RssFeedUrl)
-                        navController.navigate(Screen.AddPodcast.route)
+                        openAddPodcastModal(navController, addPodcastViewModel, AddPodcastMode.RssFeedUrl)
                     },
                     onImportOpml = {
-                        addPodcastViewModel.begin(AddPodcastMode.ImportOpmlFile)
-                        navController.navigate(Screen.AddPodcast.route)
+                        openAddPodcastModal(navController, addPodcastViewModel, AddPodcastMode.ImportOpmlFile)
                     }
                 )
             }
@@ -248,12 +249,10 @@ fun AppNavigation(
                 SubscriptionsRoute(
                     refreshKey = libraryRefreshKey,
                     onAddRssFeed = {
-                        addPodcastViewModel.begin(AddPodcastMode.RssFeedUrl)
-                        navController.navigate(Screen.AddPodcast.route)
+                        openAddPodcastModal(navController, addPodcastViewModel, AddPodcastMode.RssFeedUrl)
                     },
                     onImportOpml = {
-                        addPodcastViewModel.begin(AddPodcastMode.ImportOpmlFile)
-                        navController.navigate(Screen.AddPodcast.route)
+                        openAddPodcastModal(navController, addPodcastViewModel, AddPodcastMode.ImportOpmlFile)
                     }
                 )
             }
@@ -305,59 +304,38 @@ fun AppNavigation(
                 val opmlPicker = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.OpenDocument()
                 ) { uri ->
-                    uri?.let { selectedUri ->
-                        navController.popBackStack()
-                        addPodcastViewModel.importOpml(selectedUri) {
-                            libraryRefreshKey += 1
-                        }
-                    }
+                    handleOpmlPicked(
+                        uri = uri,
+                        navController = navController,
+                        addPodcastViewModel = addPodcastViewModel,
+                        onSuccess = { libraryRefreshKey += 1 }
+                    )
                 }
-                AddPodcastModal(
+                AddPodcastDialogContent(
+                    addPodcastState = addPodcastState,
+                    addPodcastViewModel = addPodcastViewModel,
                     onDismiss = {
                         addPodcastViewModel.reset()
                         navController.popBackStack()
                     },
-                    onAddUrl = { url ->
-                        val trimmed = url.trim()
-                        val isAudio = addPodcastState.mode == AddPodcastMode.AudioUrl
-                        val isValid = if (isAudio) {
-                            AudioSourceValidator.isSupportedAudioSource(trimmed)
-                        } else {
-                            AudioSourceValidator.isHttpUrl(trimmed)
-                        }
-                        if (trimmed.isBlank() || !isValid) {
-                            if (isAudio) {
-                                addPodcastViewModel.addAudioUrl(url) {}
-                            } else {
-                                addPodcastViewModel.addRssFeed(url) {}
-                            }
-                        } else {
-                            navController.popBackStack()
-                            if (isAudio) {
-                                shareImportManager.submitFromActivity(
-                                    payload = trimmed,
-                                    title = null,
-                                    sourceUri = null,
-                                    fingerprint = shareImportManager.fingerprint(trimmed)
-                                )
-                            } else {
-                                addPodcastViewModel.addRssFeed(trimmed) {
-                                    libraryRefreshKey += 1
-                                }
-                            }
+                    onSubmitValidRss = { trimmed ->
+                        navController.popBackStack()
+                        addPodcastViewModel.addRssFeed(trimmed) {
+                            libraryRefreshKey += 1
                         }
                     },
-                    onImportOpml = {
+                    onSubmitValidAudio = { trimmed ->
+                        navController.popBackStack()
+                        shareImportManager.submitFromActivity(
+                            payload = trimmed,
+                            title = null,
+                            sourceUri = null,
+                            fingerprint = shareImportManager.fingerprint(trimmed)
+                        )
+                    },
+                    onLaunchOpmlPicker = {
                         opmlPicker.launch(arrayOf("text/xml", "application/xml", "text/x-opml", "*/*"))
-                    },
-                    initialMode = addPodcastState.mode,
-                    isSubmitting = addPodcastState.isSubmitting,
-                    errorMessage = addPodcastState.errorMessage,
-                    importResult = addPodcastState.importResult,
-                    controlledMode = addPodcastState.mode,
-                    controlledUrl = addPodcastState.rssUrl,
-                    onModeChange = addPodcastViewModel::setMode,
-                    onUrlChange = addPodcastViewModel::setRssUrl
+                    }
                 )
             }
         }
@@ -366,8 +344,7 @@ fun AppNavigation(
                 currentRoute = currentRoute,
                 onNavigate = { screen ->
                     if (screen == Screen.AddPodcast) {
-                        addPodcastViewModel.begin(AddPodcastMode.RssFeedUrl)
-                        navController.navigate(screen.route)
+                        openAddPodcastModal(navController, addPodcastViewModel, AddPodcastMode.RssFeedUrl)
                     } else {
                         navController.navigate(screen.route) {
                             popUpTo(navController.graph.findStartDestination().id) { saveState = true }
@@ -432,18 +409,20 @@ fun AppNavigation(
         PaabStatusBanner(
             message = if (isUnsupported) unsupportedShareMessage.orEmpty() else shareBannerMessage.orEmpty(),
             type = if (isUnsupported) StatusBannerType.Error else shareBannerType!!,
-            actionLabel = if (!isUnsupported && failedImports.isNotEmpty()) "Try again" else null,
-            onAction = if (!isUnsupported && failedImports.isNotEmpty() && latestBatchId != null) {
+            actionLabel = if (!isUnsupported && shareBannerType == StatusBannerType.Error && failedImports.isNotEmpty()) "Try again" else null,
+            onAction = if (!isUnsupported && shareBannerType == StatusBannerType.Error && failedImports.isNotEmpty() && latestBatchId != null) {
                 { coroutineScope.launch { shareImportManager.retryFailed(latestBatchId!!) } }
             } else null,
-            onDismiss = {
-                if (isUnsupported) {
-                    unsupportedShareDismissed = true
-                    shareImportManager.dismissUnsupportedShare()
-                } else {
-                    latestBatchId?.let { dismissedShareBatchIds = dismissedShareBatchIds + it }
+            onDismiss = if (isUnsupported || shareBannerType != StatusBannerType.Loading) {
+                {
+                    if (isUnsupported) {
+                        unsupportedShareDismissed = true
+                        shareImportManager.dismissUnsupportedShare()
+                    } else {
+                        latestBatchId?.let { dismissedShareBatchIds = dismissedShareBatchIds + it }
+                    }
                 }
-            },
+            } else null,
             modifier = Modifier
                 .statusBarsPadding()
                 .padding(horizontal = 20.dp)
@@ -451,34 +430,110 @@ fun AppNavigation(
                 .align(Alignment.TopCenter)
         )
     } else {
-        bannerState?.let { banner ->
-            PaabStatusBanner(
-                message = banner.message,
-                type = banner.type,
-                actionLabel = banner.actionLabel,
-                onAction = if (banner.actionLabel != null) {
-                    {
-                        addPodcastViewModel.retryLastAction(
-                            onRssSuccess = { libraryRefreshKey += 1 },
-                            onAudioSuccess = {
-                                libraryRefreshKey += 1
-                                navController.navigate(Screen.Home.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                    launchSingleTop = true
-                                }
-                            },
-                            onOpmlSuccess = { libraryRefreshKey += 1 }
-                        )
-                    }
-                } else null,
-                onDismiss = { addPodcastViewModel.dismissBanner() },
-                modifier = Modifier
-                    .statusBarsPadding()
-                    .padding(horizontal = 20.dp)
-                    .padding(top = 10.dp)
-                    .align(Alignment.TopCenter)
-            )
-        }
+        AddPodcastBannerHost(
+            bannerState = bannerState,
+            onRetryLastAction = {
+                addPodcastViewModel.retryLastAction(
+                    onRssSuccess = { libraryRefreshKey += 1 },
+                    onAudioSuccess = {
+                        libraryRefreshKey += 1
+                        navController.navigate(Screen.Home.route) {
+                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                            launchSingleTop = true
+                        }
+                    },
+                    onOpmlSuccess = { libraryRefreshKey += 1 }
+                )
+            },
+            onDismiss = { addPodcastViewModel.dismissBanner() },
+            modifier = Modifier
+                .statusBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(top = 10.dp)
+                .align(Alignment.TopCenter)
+        )
     }
 }
+}
+
+internal fun openAddPodcastModal(
+    navController: NavHostController,
+    addPodcastViewModel: AddPodcastViewModel,
+    mode: AddPodcastMode
+) {
+    addPodcastViewModel.begin(mode)
+    navController.navigate(Screen.AddPodcast.route)
+}
+
+internal fun handleOpmlPicked(
+    uri: android.net.Uri?,
+    navController: NavHostController,
+    addPodcastViewModel: AddPodcastViewModel,
+    onSuccess: () -> Unit
+) {
+    uri?.let { selectedUri ->
+        navController.popBackStack()
+        addPodcastViewModel.importOpml(selectedUri, onSuccess)
+    }
+}
+
+@Composable
+internal fun AddPodcastDialogContent(
+    addPodcastState: AddPodcastUiState,
+    addPodcastViewModel: AddPodcastViewModel,
+    onDismiss: () -> Unit,
+    onSubmitValidRss: (String) -> Unit,
+    onSubmitValidAudio: (String) -> Unit,
+    onLaunchOpmlPicker: () -> Unit
+) {
+    AddPodcastModal(
+        onDismiss = onDismiss,
+        onAddUrl = { url ->
+            val trimmed = url.trim()
+            val isAudio = addPodcastState.mode == AddPodcastMode.AudioUrl
+            val isValid = if (isAudio) {
+                AudioSourceValidator.isSupportedAudioSource(trimmed)
+            } else {
+                AudioSourceValidator.isHttpUrl(trimmed)
+            }
+            if (trimmed.isBlank() || !isValid) {
+                if (isAudio) {
+                    addPodcastViewModel.addAudioUrl(url) {}
+                } else {
+                    addPodcastViewModel.addRssFeed(url) {}
+                }
+            } else if (isAudio) {
+                onSubmitValidAudio(trimmed)
+            } else {
+                onSubmitValidRss(trimmed)
+            }
+        },
+        onImportOpml = onLaunchOpmlPicker,
+        initialMode = addPodcastState.mode,
+        isSubmitting = addPodcastState.isSubmitting,
+        errorMessage = addPodcastState.errorMessage,
+        controlledMode = addPodcastState.mode,
+        controlledUrl = addPodcastState.rssUrl,
+        onModeChange = addPodcastViewModel::setMode,
+        onUrlChange = addPodcastViewModel::setRssUrl
+    )
+}
+
+@Composable
+internal fun AddPodcastBannerHost(
+    bannerState: AddPodcastBannerUiState?,
+    onRetryLastAction: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    bannerState?.let { banner ->
+        PaabStatusBanner(
+            message = banner.message,
+            type = banner.type,
+            actionLabel = banner.actionLabel,
+            onAction = if (banner.actionLabel != null) onRetryLastAction else null,
+            onDismiss = if (banner.type != StatusBannerType.Loading) onDismiss else null,
+            modifier = modifier
+        )
+    }
 }

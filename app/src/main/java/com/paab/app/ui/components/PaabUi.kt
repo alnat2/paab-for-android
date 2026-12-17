@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -157,14 +158,16 @@ fun SquareIconButton(
     border: BorderStroke? = null,
     elevation: Dp = 1.dp,
     shadowStyle: FigmaShadowStyle? = null,
+    enabled: Boolean = true,
     onClick: (() -> Unit)? = null
 ) {
     val iconRotation = rotatingIconDegrees(iconRotating)
     val shape = RoundedCornerShape(radius)
     val clickModifier = if (onClick == null) {
-        Modifier
+        if (enabled) Modifier else Modifier.semantics { disabled() }
     } else {
         Modifier.clickable(
+            enabled = enabled,
             interactionSource = remember { MutableInteractionSource() },
             indication = ripple(bounded = true),
             role = Role.Button,
@@ -573,7 +576,7 @@ fun PaabStatusBanner(
                 modifier = Modifier.weight(1f)
             )
 
-            if (actionLabel != null && onAction != null) {
+            if (type != StatusBannerType.Loading && actionLabel != null && onAction != null) {
                 PaabButton(
                     text = actionLabel,
                     primary = true,
@@ -582,7 +585,7 @@ fun PaabStatusBanner(
                     radius = 6.dp,
                     onClick = onAction
                 )
-            } else if (onDismiss != null) {
+            } else if (type != StatusBannerType.Loading && onDismiss != null) {
                 SquareIconButton(
                     iconRes = R.drawable.ic_huge_multiplication_sign,
                     contentDescription = "Dismiss",

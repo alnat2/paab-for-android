@@ -62,7 +62,6 @@ fun AddPodcastModal(
     initialMode: AddPodcastMode = AddPodcastMode.RssFeedUrl,
     isSubmitting: Boolean = false,
     errorMessage: String? = null,
-    importResult: OpmlImportResultUi? = null,
     controlledMode: AddPodcastMode? = null,
     controlledUrl: String? = null,
     onModeChange: (AddPodcastMode) -> Unit = {},
@@ -88,82 +87,24 @@ fun AddPodcastModal(
     }
 
     ModalScreenMobile {
-        if (importResult != null) {
-            OpmlImportResultMobile(
-                result = importResult,
-                onDone = onDismiss
-            )
-        } else {
-            AddPodcastMobile(
-                mode = mode,
-                onModeChange = {
-                    localMode = it
-                    onModeChange(it)
-                },
-                url = url,
-                onUrlChange = {
-                    localUrl = it
-                    onUrlChange(it)
-                    inputError = null
-                },
-                isSubmitting = isSubmitting,
-                errorMessage = inputError ?: errorMessage,
-                onDismiss = onDismiss,
-                onAddUrl = ::submitUrl,
-                onImportOpml = onImportOpml
-            )
-        }
-    }
-}
-
-@Composable
-private fun OpmlImportResultMobile(
-    result: OpmlImportResultUi,
-    onDone: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .widthIn(max = 320.dp)
-            .fillMaxWidth()
-            .figmaDropShadow(style = FigmaShadowStyle.Xl, radius = 8.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Text(
-            text = "Import completed",
-            fontSize = 20.sp,
-            lineHeight = 28.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onBackground
-        )
-        Text(
-            text = "Imported: ${result.imported}",
-            fontSize = 16.sp,
-            lineHeight = 24.sp,
-            color = MaterialTheme.colorScheme.onSurface
-        )
-        Text(
-            text = "Skipped: ${result.skipped}",
-            fontSize = 16.sp,
-            lineHeight = 24.sp,
-            color = MaterialTheme.colorScheme.onSurface
-        )
-        if (result.errors.isNotEmpty()) {
-            Text(
-                text = result.errors.joinToString("\n") { "• $it" },
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.error
-            )
-        }
-        PaabButton(
-            text = "Done",
-            modifier = Modifier.fillMaxWidth(),
-            onClick = onDone
+        AddPodcastMobile(
+            mode = mode,
+            onModeChange = {
+                localMode = it
+                inputError = null
+                onModeChange(it)
+            },
+            url = url,
+            onUrlChange = {
+                localUrl = it
+                onUrlChange(it)
+                inputError = null
+            },
+            isSubmitting = isSubmitting,
+            errorMessage = inputError ?: errorMessage,
+            onDismiss = onDismiss,
+            onAddUrl = ::submitUrl,
+            onImportOpml = onImportOpml
         )
     }
 }
@@ -222,7 +163,8 @@ fun AddPodcastMobile(
                     MaterialTheme.colorScheme.outline
                 ),
                 contentColor = MaterialTheme.colorScheme.primary,
-                onClick = if (!isSubmitting) onDismiss else null
+                enabled = !isSubmitting,
+                onClick = onDismiss
             )
         }
 

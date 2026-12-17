@@ -38,6 +38,10 @@ class AddPodcastModalTest {
 
         composeRule.onNodeWithText("Enter a valid http or https RSS feed URL.").assertIsDisplayed()
         composeRule.runOnIdle { assertEquals(false, submitted) }
+
+        composeRule.onNodeWithText("Import OPML").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Enter a valid http or https RSS feed URL.").assertDoesNotExist()
     }
 
     @Test
@@ -128,29 +132,6 @@ class AddPodcastModalTest {
         composeRule.onNodeWithText("RSS Feed").assertIsNotEnabled()
         composeRule.onNodeWithContentDescription("Close").assertIsNotEnabled()
         composeRule.onNodeWithText("Browse files").assertIsNotEnabled()
-    }
-
-    @Test
-    fun importResultReplacesFormAndDoneDismissesModal() {
-        var dismisses = 0
-        composeRule.setContent {
-            PaabTheme {
-                AddPodcastModal(
-                    onDismiss = { dismisses += 1 },
-                    onAddUrl = {},
-                    onImportOpml = {},
-                    initialMode = AddPodcastMode.ImportOpmlFile,
-                    importResult = OpmlImportResultUi(imported = 8, skipped = 2)
-                )
-            }
-        }
-
-        composeRule.onNodeWithText("Import completed").assertIsDisplayed()
-        composeRule.onNodeWithText("Imported: 8").assertIsDisplayed()
-        composeRule.onNodeWithText("Skipped: 2").assertIsDisplayed()
-        composeRule.onNodeWithText("Done").performClick()
-
-        composeRule.runOnIdle { assertEquals(1, dismisses) }
     }
 
     @Test

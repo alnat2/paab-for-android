@@ -88,7 +88,6 @@ class AddPodcastViewModelOpmlTest {
         awaitImportCompletion(viewModel)
 
         assertTrue(successCalled)
-        assertNull(viewModel.state.value.importResult)
 
         val banner = viewModel.bannerState.value
         assertNotNull(banner)
@@ -131,7 +130,6 @@ class AddPodcastViewModelOpmlTest {
         viewModel.importOpml(uri) {}
         awaitImportCompletion(viewModel)
 
-        assertNull(viewModel.state.value.importResult)
         val banner = viewModel.bannerState.value
         assertEquals(StatusBannerType.Info, banner?.type)
         assertEquals("No podcasts imported (3 skipped)", banner?.message)
@@ -143,10 +141,26 @@ class AddPodcastViewModelOpmlTest {
     }
 
     @Test
-    fun importOpml_whenStreamCannotBeOpened_setsErrorBannerWithRetry() = runTest {
+    fun importOpml_whenStreamCannotBeOpened_setsErrorBannerWithTryAgain_andRetryReimports() = runTest {
         val uri = mock(Uri::class.java)
+        val retryStream = ByteArrayInputStream(ByteArray(0))
+        val retryStarted = CountDownLatch(1)
+        val allowRetryFinish = CountDownLatch(1)
         val podcastRepository = mock(PodcastRepository::class.java)
-        `when`(contentResolver.openInputStream(uri)).thenReturn(null)
+        `when`(contentResolver.openInputStream(uri)).thenReturn(null).thenAnswer {
+            retryStarted.countDown()
+            assertTrue(allowRetryFinish.await(5, TimeUnit.SECONDS))
+            retryStream
+        }
+        `when`(podcastRepository.importOpml(retryStream)).thenReturn(
+            Result.success(
+                PodcastRepository.OpmlImportSummary(
+                    imported = 2,
+                    skipped = 0,
+                    errors = emptyList()
+                )
+            )
+        )
 
         val viewModel = AddPodcastViewModel(
             context = context,
@@ -158,10 +172,27 @@ class AddPodcastViewModelOpmlTest {
         viewModel.importOpml(uri) {}
         awaitImportCompletion(viewModel)
 
-        val banner = viewModel.bannerState.value
-        assertEquals(StatusBannerType.Error, banner?.type)
-        assertEquals("Could not open file stream", banner?.message)
-        assertEquals("Try again", banner?.actionLabel)
+        val initialBanner = viewModel.bannerState.value
+        assertEquals(StatusBannerType.Error, initialBanner?.type)
+        assertEquals("Could not open file stream", initialBanner?.message)
+        assertEquals("Try again", initialBanner?.actionLabel)
+
+        var retrySuccessCalled = false
+        viewModel.retryLastAction(onOpmlSuccess = { retrySuccessCalled = true })
+        testDispatcher.scheduler.runCurrent()
+        assertTrue(retryStarted.await(5, TimeUnit.SECONDS))
+        assertEquals(StatusBannerType.Loading, viewModel.bannerState.value?.type)
+        assertEquals("Importing OPML podcasts...", viewModel.bannerState.value?.message)
+        assertTrue(viewModel.state.value.isSubmitting)
+
+        allowRetryFinish.countDown()
+        awaitImportCompletion(viewModel)
+
+        assertTrue(retrySuccessCalled)
+        assertFalse(viewModel.state.value.isSubmitting)
+        assertEquals(StatusBannerType.Info, viewModel.bannerState.value?.type)
+        assertEquals("Imported 2 podcasts", viewModel.bannerState.value?.message)
+        assertNull(viewModel.bannerState.value?.actionLabel)
     }
 
     @Test
@@ -213,10 +244,12 @@ class AddPodcastViewModelOpmlTest {
         viewModel.reset()
         assertNull(viewModel.bannerState.value)
 
-        // Active loading banner and in-flight submission guard must not be cleared by begin/reset.
+        // Active loading banner and in-flight submission guard must not be cleared by dismissBanner/begin/reset.
         viewModel.addAudioUrl("https://example.com/episode.mp3") {}
         assertEquals(StatusBannerType.Loading, viewModel.bannerState.value?.type)
         assertTrue(viewModel.state.value.isSubmitting)
+        viewModel.dismissBanner()
+        assertEquals(StatusBannerType.Loading, viewModel.bannerState.value?.type)
         viewModel.begin(AddPodcastMode.ImportOpmlFile)
         assertEquals(StatusBannerType.Loading, viewModel.bannerState.value?.type)
         assertTrue(viewModel.state.value.isSubmitting)
