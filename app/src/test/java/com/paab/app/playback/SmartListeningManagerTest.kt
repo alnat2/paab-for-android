@@ -238,6 +238,37 @@ class SmartListeningManagerTest {
     }
 
     @Test
+    fun stopObserving_whenScheduledJobCancelledBeforeStarting_clearsPendingJobWithoutHanging() = runBlocking {
+        val scheduleMethod = SmartListeningManager::class.java.getDeclaredMethod(
+            "scheduleDebouncedDownload",
+            Long::class.javaPrimitiveType,
+            String::class.java,
+            Long::class.javaObjectType
+        ).apply { isAccessible = true }
+        val ep = EpisodeEntity(
+            id = 402L,
+            podcastId = 1L,
+            guid = "g-402",
+            title = "Lazy Cancel Ep",
+            description = "",
+            audioUrl = "https://example.com/ep402.mp3",
+            durationSeconds = 60,
+            publishedAt = 0L,
+            publishedAtString = ""
+        )
+        fakeEpisodeDao.insertEpisode(ep)
+        manager.debounceMs = 60_000L
+
+        repeat(20) {
+            scheduleMethod.invoke(manager, 402L, ep.audioUrl, null)
+            assertNotNull(manager.getPendingDownloadJob(402L))
+            withTimeout(2_000L) { manager.stopObserving() }
+            assertEquals(0, manager.getPendingDownloadCount())
+            assertNull(manager.getPendingDownloadJob(402L))
+        }
+    }
+
+    @Test
     fun stopObserving_waitsForActiveOwner_beforeRestartCanCreateObserver() =
         verifyStopRestartWithHeldWriter(cancelStopCaller = false)
 
@@ -893,6 +924,54 @@ class SmartListeningManagerTest {
         assertTrue(updated!!.isDownloaded)
     }
 
+    @Test
+    fun forceDownloadImmediately_whenStoppedBeforeLookupCompletes_doesNotScheduleOrDownload() = runBlocking {
+        val lookupEntered = java.util.concurrent.CountDownLatch(1)
+        val allowLookupReturn = java.util.concurrent.CountDownLatch(1)
+        val ep = EpisodeEntity(
+            id = 1003L,
+            podcastId = 10L,
+            guid = "g-1003",
+            title = "Forced Stop Race Ep",
+            description = "",
+            audioUrl = server.url("/ep1003.mp3").toString(),
+            durationSeconds = 60,
+            publishedAt = 0L,
+            publishedAtString = ""
+        )
+        fakeEpisodeDao.insertEpisode(ep)
+        fakePlaylistDao.playlistFlow.value = listOf(
+            com.paab.app.data.local.model.PlaylistItemWithEpisode(
+                playlistItemId = 1003L,
+                position = 0,
+                episode = ep,
+                podcastTitle = "Podcast 10",
+                podcastArtworkUrl = ""
+            )
+        )
+        fakeEpisodeDao.getEpisodeHook = { id ->
+            if (id == 1003L) {
+                lookupEntered.countDown()
+                assertTrue(allowLookupReturn.await(5, TimeUnit.SECONDS))
+            }
+        }
+        try {
+            manager.forceDownloadImmediately(1003L)
+            assertTrue(lookupEntered.await(5, TimeUnit.SECONDS))
+
+            withTimeout(5000) { manager.stopObserving() }
+            allowLookupReturn.countDown()
+            delay(100)
+
+            assertEquals(0, manager.getPendingDownloadCount())
+            assertNull(manager.getPendingDownloadJob(1003L))
+            assertEquals("Stale forced download after stopObserving must not hit network", 0, server.requestCount)
+        } finally {
+            fakeEpisodeDao.getEpisodeHook = null
+            allowLookupReturn.countDown()
+        }
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────────────────────
 
     private fun createPlaylistItemWithEpisode(
@@ -959,10 +1038,14 @@ class SmartListeningManagerTest {
 
         /** Set to true to make updateDownloadState throw a SQLException (SL-FIX-03 tests). */
         var throwOnUpdateDownloadState: Boolean = false
+        var getEpisodeHook: ((Long) -> Unit)? = null
 
         override fun getEpisodesByPodcastIdFlow(podcastId: Long): Flow<List<EpisodeEntity>> = emptyFlow()
         override fun getAllEpisodesWithPodcastFlow(): Flow<List<EpisodeWithPodcast>> = emptyFlow()
-        override fun getEpisodeById(id: Long): EpisodeEntity? = episodes.find { it.id == id }
+        override fun getEpisodeById(id: Long): EpisodeEntity? {
+            getEpisodeHook?.invoke(id)
+            return episodes.find { it.id == id }
+        }
         override fun getEpisodeWithPodcastById(id: Long): EpisodeWithPodcast? = null
         override fun getEpisodeByPodcastIdAndGuid(podcastId: Long, guid: String): EpisodeEntity? = null
         override fun getEpisodesByPodcastId(podcastId: Long): List<EpisodeEntity> = episodes.filter { it.podcastId == podcastId }

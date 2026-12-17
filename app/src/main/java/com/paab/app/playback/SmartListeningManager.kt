@@ -116,6 +116,7 @@ class SmartListeningManager @Inject constructor(
             synchronized(ownershipLock) {
                 stopping = true
                 lifecycleGeneration++
+                rescheduleAfterCleanup.clear()
             }
             observationJob?.cancelAndJoin()
 
@@ -158,7 +159,7 @@ class SmartListeningManager @Inject constructor(
                         trigger.await()
                     }
                 }
-                debounceTriggers.remove(episodeId)
+                debounceTriggers.remove(episodeId, trigger)
 
                 val inPlaylist = playlistDao.isEpisodeInPlaylist(episodeId)
                 if (!inPlaylist) {
@@ -176,9 +177,7 @@ class SmartListeningManager @Inject constructor(
                 val outcome = downloadAudioFile(episodeId, audioUrl)
                 android.util.Log.d("SmartListening", "Download finished for episode $episodeId, outcome=$outcome")
             } finally {
-                debounceTriggers.remove(episodeId)
-                pendingDownloadJobs.remove(episodeId, coroutineContext.job)
-                pendingDownloadPodcasts.remove(episodeId)
+                cleanupPendingOwner(episodeId, coroutineContext.job, trigger)
             }
         }
 
@@ -193,13 +192,18 @@ class SmartListeningManager @Inject constructor(
                 rescheduleAfterCleanup.add(episodeId)
                 return@synchronized false
             }
-            debounceTriggers[episodeId] = trigger
             val previous = pendingDownloadJobs.putIfAbsent(episodeId, job)
             if (previous == null) {
+                debounceTriggers[episodeId] = trigger
                 pendingDownloadPodcasts[episodeId] = episode.podcastId
+                job.invokeOnCompletion {
+                    cleanupPendingOwner(episodeId, job, trigger)
+                }
                 true
             } else {
-                debounceTriggers.remove(episodeId)
+                if (initialDelayMs == 0L) {
+                    debounceTriggers.remove(episodeId)?.complete(Unit)
+                }
                 false
             }
         }
@@ -211,12 +215,24 @@ class SmartListeningManager @Inject constructor(
         }
     }
 
+    private fun cleanupPendingOwner(
+        episodeId: Long,
+        job: Job,
+        trigger: CompletableDeferred<Unit>
+    ) = synchronized(ownershipLock) {
+        debounceTriggers.remove(episodeId, trigger)
+        if (pendingDownloadJobs.remove(episodeId, job)) {
+            pendingDownloadPodcasts.remove(episodeId)
+        }
+    }
+
     fun forceDownloadImmediately(episodeId: Long) = synchronized(ownershipLock) {
         if (stopping) return@synchronized
+        val expectedGeneration = lifecycleGeneration
         val trigger = debounceTriggers[episodeId]
         if (trigger != null && !trigger.isCompleted) {
             trigger.complete(Unit)
-            debounceTriggers.remove(episodeId)
+            debounceTriggers.remove(episodeId, trigger)
             android.util.Log.d("SmartListening", "Bypassed debounce delay for playing episode $episodeId")
             return@synchronized
         }
@@ -224,7 +240,7 @@ class SmartListeningManager @Inject constructor(
             scope.launch {
                 val ep = episodeDao.getEpisodeById(episodeId)
                 if (ep != null && !ep.isDownloaded && ep.localFilePath.isNullOrBlank() && !ep.audioUrl.isNullOrBlank()) {
-                    scheduleDebouncedDownload(episodeId, ep.audioUrl, expectedGeneration = null, initialDelayMs = 0L)
+                    scheduleDebouncedDownload(episodeId, ep.audioUrl, expectedGeneration = expectedGeneration, initialDelayMs = 0L)
                 }
             }
         }
@@ -386,13 +402,13 @@ class SmartListeningManager @Inject constructor(
         }
 
     suspend fun cleanupEpisodeFile(episodeId: Long): CleanupResult = withContext(Dispatchers.IO) {
-        val owner = synchronized(ownershipLock) {
+        val ownerJob = synchronized(ownershipLock) {
             pausedEpisodes[episodeId] = (pausedEpisodes[episodeId] ?: 0) + 1
-            CleanupOwner(pendingDownloadJobs[episodeId], lifecycleGeneration)
+            pendingDownloadJobs[episodeId]
         }
         var cleaned = false
         try {
-            owner.job?.cancelAndJoin()
+            ownerJob?.cancelAndJoin()
             val episode = episodeDao.getEpisodeById(episodeId)
             val directory = File(context.filesDir, "podcasts")
             // A cancelled/failed download can leave a file before its path reaches Room.
@@ -415,28 +431,26 @@ class SmartListeningManager @Inject constructor(
             cleaned = true
             CleanupResult.Success
         } finally {
-            val reschedule = synchronized(ownershipLock) {
+            val rescheduleGeneration = synchronized(ownershipLock) {
                 val remaining = pausedEpisodes.getValue(episodeId) - 1
                 if (remaining == 0) {
                     pausedEpisodes.remove(episodeId)
-                    rescheduleAfterCleanup.remove(episodeId)
+                    if (rescheduleAfterCleanup.remove(episodeId)) lifecycleGeneration else null
                 } else {
                     pausedEpisodes[episodeId] = remaining
-                    false
+                    null
                 }
             }
             // A re-add emission may have been suppressed while cleanup was running. Recheck
             // current Room state after success rather than replaying the observer's old snapshot.
-            if (cleaned && reschedule) scope.launch {
+            if (cleaned && rescheduleGeneration != null) scope.launch {
                 val current = episodeDao.getEpisodeById(episodeId)
                 if (current != null && playlistDao.isEpisodeInPlaylist(episodeId) && !current.audioUrl.isNullOrBlank()) {
-                    scheduleDebouncedDownload(episodeId, current.audioUrl, owner.generation)
+                    scheduleDebouncedDownload(episodeId, current.audioUrl, rescheduleGeneration)
                 }
             }
         }
     }
-
-    private data class CleanupOwner(val job: Job?, val generation: Long)
 
     internal fun getPendingDownloadJob(episodeId: Long): Job? = pendingDownloadJobs[episodeId]
     internal fun getPendingDownloadCount(): Int = pendingDownloadJobs.size

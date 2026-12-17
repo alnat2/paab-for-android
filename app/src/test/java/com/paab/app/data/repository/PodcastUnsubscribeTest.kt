@@ -48,6 +48,7 @@ class PodcastUnsubscribeTest {
     private val podcastFlow = MutableStateFlow(listOf(PodcastEntity(id = 1, title = "Podcast", feedUrl = "https://example.com/feed")))
     private val playlistFlow = MutableStateFlow(emptyList<PlaylistItemWithEpisode>())
     private val releases = mutableListOf<CountDownLatch>()
+    private val deferredReleases = mutableListOf<CompletableDeferred<Unit>>()
     private var deleteGate: (() -> Unit)? = null
     private var downloadedWrites = 0
     private var active: Long? = 101
@@ -104,7 +105,11 @@ class PodcastUnsubscribeTest {
 
     @After fun teardown() {
         try {
+            manager.preDaoHook = null
+            manager.postDaoHook = null
+            deleteGate = null
             releases.forEach { it.countDown() }
+            deferredReleases.forEach { it.complete(Unit) }
             viewModel.viewModelScope.cancel()
             val owners = rows.keys.mapNotNull { manager.getPendingDownloadJob(it) }
             runBlocking {
@@ -231,23 +236,36 @@ class PodcastUnsubscribeTest {
 
     @Test fun cancelledUnsubscribe_releasesGuard_andAllowsRetry() = runBlocking {
         val entered = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>().also { deferredReleases += it }
         manager.preDaoHook = { withContext(NonCancellable) { entered.complete(Unit); release.await() } }
-        startDownload(101)
-        withTimeout(5000) { entered.await() }
-        val owner = manager.getPendingDownloadJob(101)!!
-        val unsubscribe = async(Dispatchers.IO) { repository.unsubscribe(1) }
         try {
-            withTimeout(5000) { while (!owner.isCancelled) yield() }
-            unsubscribe.cancelAndJoin()
-            assertTrue(rows.containsKey(101))
-        } finally { release.complete(Unit) }
-        withTimeout(5000) { owner.join() }
-        manager.debounceMs = 60_000
-        schedule(101)
-        assertNotNull(manager.getPendingDownloadJob(101))
-        repository.unsubscribe(1)
-        assertGone()
+            startDownload(101)
+            withTimeout(10_000) { entered.await() }
+            val owner = manager.getPendingDownloadJob(101)!!
+            val unsubscribe = async(Dispatchers.IO) { repository.unsubscribe(1) }
+            try {
+                withTimeout(10_000) {
+                    while (!owner.isCancelled) {
+                        delay(5)
+                    }
+                }
+                unsubscribe.cancelAndJoin()
+                assertTrue(rows.containsKey(101))
+            } finally {
+                if (unsubscribe.isActive) unsubscribe.cancel()
+                release.complete(Unit)
+            }
+            withTimeout(10_000) { owner.join() }
+            manager.preDaoHook = null
+            manager.debounceMs = 60_000
+            schedule(101)
+            assertNotNull(manager.getPendingDownloadJob(101))
+            repository.unsubscribe(1)
+            assertGone()
+        } finally {
+            manager.preDaoHook = null
+            release.complete(Unit)
+        }
     }
 
     @Test fun undoWithinWindow_keepsRoomAndFiles_andDoesNotCancelDownload() = runBlocking {
