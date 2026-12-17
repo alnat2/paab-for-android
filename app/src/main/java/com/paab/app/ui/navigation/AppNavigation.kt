@@ -458,21 +458,17 @@ fun AppNavigation(
                 actionLabel = banner.actionLabel,
                 onAction = if (banner.actionLabel != null) {
                     {
-                        if (banner.actionLabel == "Details") {
-                            navController.navigate(Screen.AddPodcast.route)
-                        } else {
-                            addPodcastViewModel.retryLastAction(
-                                onRssSuccess = { libraryRefreshKey += 1 },
-                                onAudioSuccess = {
-                                    libraryRefreshKey += 1
-                                    navController.navigate(Screen.Home.route) {
-                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                        launchSingleTop = true
-                                    }
-                                },
-                                onOpmlSuccess = { libraryRefreshKey += 1 }
-                            )
-                        }
+                        addPodcastViewModel.retryLastAction(
+                            onRssSuccess = { libraryRefreshKey += 1 },
+                            onAudioSuccess = {
+                                libraryRefreshKey += 1
+                                navController.navigate(Screen.Home.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpmlSuccess = { libraryRefreshKey += 1 }
+                        )
                     }
                 } else null,
                 onDismiss = { addPodcastViewModel.dismissBanner() },

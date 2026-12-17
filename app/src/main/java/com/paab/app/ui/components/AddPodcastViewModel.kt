@@ -71,20 +71,37 @@ class AddPodcastViewModel @Inject constructor(
     private var autoDismissJob: Job? = null
 
     fun begin(mode: AddPodcastMode) {
+        dismissCompletedBanner()
         savedStateHandle[MODE_KEY] = mode.name
         savedStateHandle[RSS_URL_KEY] = ""
-        _state.value = AddPodcastUiState(mode = mode)
+        _state.value = AddPodcastUiState(
+            mode = mode,
+            isSubmitting = _state.value.isSubmitting
+        )
     }
 
     fun reset() {
+        resetForm(clearSubmitting = false)
+    }
+
+    private fun resetForm(clearSubmitting: Boolean) {
+        dismissCompletedBanner()
         savedStateHandle.remove<String>(MODE_KEY)
         savedStateHandle.remove<String>(RSS_URL_KEY)
-        _state.value = AddPodcastUiState()
+        _state.value = AddPodcastUiState(
+            isSubmitting = if (clearSubmitting) false else _state.value.isSubmitting
+        )
     }
 
     fun dismissBanner() {
         autoDismissJob?.cancel()
         _bannerState.value = null
+    }
+
+    private fun dismissCompletedBanner() {
+        if (_bannerState.value?.type != StatusBannerType.Loading) {
+            dismissBanner()
+        }
     }
 
     fun retryLastAction(
@@ -163,7 +180,7 @@ class AddPodcastViewModel @Inject constructor(
         viewModelScope.launch {
             val result = podcastRepository.addPodcastByFeedUrl(trimmedUrl)
             if (result.isSuccess) {
-                reset()
+                resetForm(clearSubmitting = true)
                 _bannerState.value = AddPodcastBannerUiState(
                     message = "Podcast added successfully",
                     type = StatusBannerType.Info
@@ -295,11 +312,7 @@ class AddPodcastViewModel @Inject constructor(
                 val summary = result.getOrThrow()
                 _state.value = _state.value.copy(
                     isSubmitting = false,
-                    importResult = OpmlImportResultUi(
-                        imported = summary.imported,
-                        skipped = summary.skipped,
-                        errors = summary.errors
-                    )
+                    importResult = null
                 )
                 val message = when {
                     summary.skipped == 0 -> "Imported ${summary.imported} podcasts"
@@ -310,7 +323,7 @@ class AddPodcastViewModel @Inject constructor(
                 _bannerState.value = AddPodcastBannerUiState(
                     message = message,
                     type = if (hasErrors) StatusBannerType.Error else StatusBannerType.Info,
-                    actionLabel = if (hasErrors) "Details" else null
+                    actionLabel = null
                 )
                 if (summary.errors.isEmpty()) {
                     scheduleAutoDismiss(5000L)

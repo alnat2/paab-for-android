@@ -1,6 +1,6 @@
 # paab Android — functional user scenarios
 
-Last updated: 2026-12-16 (Audiobook active chapter/position persistence, novel vs collection completion rules, and progress reset documented)
+Last updated: 2026-12-17 (Background OPML import banner behavior for ADD-09 documented with Error + Dismiss and without Details/Import completed modal)
 
 ## Purpose
 
@@ -79,7 +79,7 @@ Notification and alert banners are rendered at the top of the screen (with statu
 | ADD-06 | Submit RSS during a slow network request | Duplicate submission is blocked and loading state remains truthful until completion | U,E,L | Verified |
 | ADD-07 | Open Android document picker and cancel | No import occurs and the Add modal remains usable without a false error | U,E | Verified |
 | ADD-08 | Select a readable valid OPML file | Local XML parser reads file, inserts new feeds into Room DB, imported subscriptions appear after success | C,U,E | Verified |
-| ADD-09 | Import OPML containing duplicates or skipped entries | Modal replaces the form with `Import completed`, exact imported/skipped counts, and `Done`; no duplicate subscriptions created | C,U,E | Verified |
+| ADD-09 | Import OPML containing duplicates or skipped entries | Modal closes on file selection and import runs in the background with a loading banner; duplicates/skipped feeds without feed errors show an auto-dismissing `Info` `PaabStatusBanner` with exact imported/skipped counts and `[✕]`, while feed errors show a dismissible `Error + Dismiss` `PaabStatusBanner` with `[✕]` (no `Details` action or `Import completed` modal); no duplicate subscriptions created | C,U,E | Specified |
 | ADD-10 | Select an OPML file larger than 5,000,000 bytes | Stream limit rejects oversized file with approved error before parsing; no partial import | C,U,E | Verified |
 | ADD-11 | Selected document cannot be reopened/read or parse fails | Specific error is surfaced and choosing/importing again is possible | C,U,E,L | Verified |
 | ADD-12 | Background/restore during document selection or import | No crash, duplicate import, or false success occurs | U,L | Verified |
@@ -242,7 +242,7 @@ The following decisions define the standalone `paab` product:
 1. The app has no backend account, setup, session, or logout flow. It opens directly into the local Subscriptions library.
 2. Room is authoritative for podcasts, episodes, playlist order, active episode, listened state, and saved position. Multi-table mutations that must stay consistent use Room transactions.
 3. Android fetches and parses RSS 2.0/Atom directly. A refresh failure never erases the previously stored local library.
-4. OPML import/export is local. Partial import is shown inside the existing modal as `Import completed` with exact imported/skipped counts and `Done`; files over 5,000,000 bytes are rejected before parsing.
+4. OPML import/export is local. After selecting an OPML file, the Add Podcast modal closes and import runs in the background via a top `PaabStatusBanner`: clean imports/duplicate skips show an `Info` banner (auto-dismissing with `[✕]`), while feed import failures show a dismissible `Error + Dismiss` banner (`[✕]`, without a `Details` button or `Import completed` modal); files over 5,000,000 bytes are rejected before parsing.
 5. Smart Listening is a fully automatic background function. The user cannot enable or disable it, set an episode limit, select Wi-Fi-only behavior, or configure cleanup. There is no manual Download action on subscription episode cards.
 6. SOCKS5 proxy configuration supports multiple saved profiles (name, `host:port`, optional username and password) managed through Settings:
    - Settings renders a grouped card with a master switch ("Use SOCKS5 proxy"), active server selection ("Choose proxy server" / "Current - <Name>"), and an "Add new proxy" button. If enabled with no servers configured, an inline prompt "No proxy set up. Add at least one to enable proxy routing" is shown.
