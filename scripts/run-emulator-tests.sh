@@ -25,8 +25,8 @@ if [[ -z "${ADB_SERVER_SOCKET:-}" ]]; then
     :
   elif ADB_SERVER_SOCKET="tcp:192.168.64.1:5037" adb devices 2>/dev/null | grep -qE '[[:space:]]device([[:space:]]|$)'; then
     export ADB_SERVER_SOCKET="tcp:192.168.64.1:5037"
-  elif ADB_SERVER_SOCKET="tcp:192.168.0.225:5037" adb devices 2>/dev/null | grep -qE '[[:space:]]device([[:space:]]|$)'; then
-    export ADB_SERVER_SOCKET="tcp:192.168.0.225:5037"
+  elif ADB_SERVER_SOCKET="tcp:192.168.0.201:5037" adb devices 2>/dev/null | grep -qE '[[:space:]]device([[:space:]]|$)'; then
+    export ADB_SERVER_SOCKET="tcp:192.168.0.201:5037"
   fi
 fi
 
@@ -38,7 +38,7 @@ if [[ -z "$DEVICE_SERIAL" ]]; then
   done < <(adb devices 2>/dev/null | tr -d '\r' | awk '$2 == "device" {print $1}')
 
   if [[ ${#DEVICES[@]} -eq 0 ]]; then
-    echo "ERROR: No Android emulator/device connected (checked local adb, tcp:192.168.64.1:5037, and tcp:192.168.0.225:5037). For another host IP, set ADB_SERVER_SOCKET=tcp:<MAC_HOST_LAN_IP>:5037." >&2
+    echo "ERROR: No Android emulator/device connected (checked local adb, tcp:192.168.64.1:5037, and tcp:192.168.0.201:5037). For another host IP, set ADB_SERVER_SOCKET=tcp:<MAC_HOST_LAN_IP>:5037." >&2
     exit 1
   elif [[ ${#DEVICES[@]} -gt 1 ]]; then
     echo "ERROR: Multiple Android devices attached (${DEVICES[*]}). Set ANDROID_SERIAL." >&2

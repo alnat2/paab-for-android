@@ -11,8 +11,14 @@ fun UnsubscribeUndoBanner(
     modifier: Modifier = Modifier,
     onDismiss: (() -> Unit)? = null
 ) {
+    val normalizedTitle = podcastTitle.trim()
+    val subject = if (normalizedTitle.startsWith("The ", ignoreCase = true)) {
+        normalizedTitle
+    } else {
+        "The $normalizedTitle"
+    }
     PaabStatusBanner(
-        message = "The $podcastTitle podcast will be unsubscribed in $secondsRemaining sec",
+        message = "$subject podcast will be unsubscribed in $secondsRemaining sec",
         type = StatusBannerType.Info,
         actionLabel = "Undo",
         onAction = onUndo,

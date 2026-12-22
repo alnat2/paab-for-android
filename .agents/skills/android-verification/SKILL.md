@@ -17,19 +17,19 @@ The emulator runs on the **Mac host**, while this agent runs inside the **Virtua
 ```bash
 # 1. Try host ADB server socket first (VirtualBuddy NAT gateway is 192.168.64.1):
 ADB_SERVER_SOCKET=tcp:192.168.64.1:5037 adb devices -l
-# 2. If unreachable (e.g. bridged VM networking or NAT host isolation), try the Mac host LAN IP (current host LAN IP is 192.168.0.225; verify with `ipconfig getifaddr en0` on the host):
-ADB_SERVER_SOCKET=tcp:192.168.0.225:5037 adb devices -l
+# 2. If unreachable (e.g. bridged VM networking or NAT host isolation), try the Mac host LAN IP (current host LAN IP is 192.168.0.201; verify with `ipconfig getifaddr en0` on the host):
+ADB_SERVER_SOCKET=tcp:192.168.0.201:5037 adb devices -l
 # 3. Or replace with your current <MAC_HOST_LAN_IP>:
 ADB_SERVER_SOCKET=tcp:<MAC_HOST_LAN_IP>:5037 adb devices -l
 # 4. If all host sockets are refused and adb runs on the same machine as this agent (VM-local), fall back to localhost.
 #    This does NOT reach a Mac-host adb that listens only on 127.0.0.1:
 ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 adb devices -l
 # 5. Check boot state using THE SAME socket that reported the device:
-ADB_SERVER_SOCKET=tcp:192.168.0.225:5037 adb shell getprop sys.boot_completed
+ADB_SERVER_SOCKET=tcp:192.168.0.201:5037 adb shell getprop sys.boot_completed
 #    If you connected via 192.168.64.1, another <MAC_HOST_LAN_IP>, or localhost, replace the address here.
 ```
 
-*(Important: Do not rely on `ANDROID_ADB_SERVER_HOST` — newer `adb` builds ignore it. Use `ADB_SERVER_SOCKET=tcp:192.168.64.1:5037`, `ADB_SERVER_SOCKET=tcp:192.168.0.225:5037`, or `ADB_SERVER_SOCKET=tcp:<MAC_HOST_LAN_IP>:5037` for a Mac-host adb; fall back to `ADB_SERVER_SOCKET=tcp:127.0.0.1:5037` only when the adb server runs locally inside the VM. For raw `adb` commands use `adb -H 192.168.64.1` / `adb -H 192.168.0.225` / `adb -H <MAC_HOST_LAN_IP>` (host socket) or `adb -H 127.0.0.1` (localhost fallback). Because AGP `ddmlib` ignores `ADB_SERVER_SOCKET` for `./gradlew connectedDebugAndroidTest`, use `./scripts/run-emulator-tests.sh` inside the VM to build, install, and execute `AndroidJUnitRunner` over `ADB_SERVER_SOCKET`. Note that `./scripts/run-emulator-tests.sh` auto-probes local `adb`, `tcp:192.168.64.1:5037`, and `tcp:192.168.0.225:5037` when `ADB_SERVER_SOCKET` is unset; if your host uses a different `<MAC_HOST_LAN_IP>`, `export ADB_SERVER_SOCKET=tcp:<MAC_HOST_LAN_IP>:5037` or prefix `./scripts/run-emulator-tests.sh` with it.)*
+*(Important: Do not rely on `ANDROID_ADB_SERVER_HOST` — newer `adb` builds ignore it. Use `ADB_SERVER_SOCKET=tcp:192.168.64.1:5037`, `ADB_SERVER_SOCKET=tcp:192.168.0.201:5037`, or `ADB_SERVER_SOCKET=tcp:<MAC_HOST_LAN_IP>:5037` for a Mac-host adb; fall back to `ADB_SERVER_SOCKET=tcp:127.0.0.1:5037` only when the adb server runs locally inside the VM. For raw `adb` commands use `adb -H 192.168.64.1` / `adb -H 192.168.0.201` / `adb -H <MAC_HOST_LAN_IP>` (host socket) or `adb -H 127.0.0.1` (localhost fallback). Because AGP `ddmlib` ignores `ADB_SERVER_SOCKET` for `./gradlew connectedDebugAndroidTest`, use `./scripts/run-emulator-tests.sh` inside the VM to build, install, and execute `AndroidJUnitRunner` over `ADB_SERVER_SOCKET`. Note that `./scripts/run-emulator-tests.sh` auto-probes local `adb`, `tcp:192.168.64.1:5037`, and `tcp:192.168.0.201:5037` when `ADB_SERVER_SOCKET` is unset; if your host uses a different `<MAC_HOST_LAN_IP>`, `export ADB_SERVER_SOCKET=tcp:<MAC_HOST_LAN_IP>:5037` or prefix `./scripts/run-emulator-tests.sh` with it.)*
 
 If **all** sockets are refused / no device is listed on any of them, **stop and ask the user** to run these commands on the Mac host (and do not fake verification with unit mocks):
 

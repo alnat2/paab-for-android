@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -437,6 +438,14 @@ class SettingsViewModel @Inject constructor(
 
     fun clearProxyMessage() {
         _state.value = _state.value.copy(proxyMessage = null)
+    }
+
+    fun clearErrorMessage() {
+        _state.update { it.copy(errorMessage = null) }
+    }
+
+    fun clearExportMessage() {
+        _state.update { it.copy(exportMessage = null) }
     }
 
     fun setMiniPlayerEnabled(enabled: Boolean) {

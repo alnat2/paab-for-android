@@ -8,7 +8,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,7 +28,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -48,6 +46,7 @@ import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,7 +76,6 @@ import com.paab.app.ui.components.LabeledInput
 import com.paab.app.ui.components.PaabStatusBanner
 import com.paab.app.ui.components.PageHeader
 import com.paab.app.ui.components.SettingItem
-import com.paab.app.ui.components.SquareIconButton
 import com.paab.app.ui.components.StatusBannerType
 import com.paab.app.ui.components.figmaDropShadow
 import com.paab.app.ui.theme.ThemeMode
@@ -109,6 +107,8 @@ fun SettingsRoute(
         onNavigateToEditProxy = onNavigateToEditProxy,
         onSelectProxyServer = viewModel::selectProxyServer,
         onDismissProxyNotification = viewModel::dismissTopProxyNotification,
+        onDismissError = viewModel::clearErrorMessage,
+        onDismissExportMessage = viewModel::clearExportMessage,
         onMiniPlayerToggle = viewModel::setMiniPlayerEnabled,
         onExportOpml = { opmlExportLauncher.launch("paab-subscriptions.opml") }
     )
@@ -128,6 +128,8 @@ fun SettingsScreen(
     onNavigateToEditProxy: (String) -> Unit = {},
     onSelectProxyServer: (String) -> Unit = {},
     onDismissProxyNotification: () -> Unit = {},
+    onDismissError: () -> Unit = {},
+    onDismissExportMessage: () -> Unit = {},
     onMiniPlayerToggle: (Boolean) -> Unit = {},
     onExportOpml: () -> Unit = {}
 ) {
@@ -151,19 +153,34 @@ fun SettingsScreen(
             .padding(top = 16.dp, bottom = 80.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        var lastProxyNotification by remember { mutableStateOf(state.topProxyNotification) }
+        SideEffect {
+            if (state.topProxyNotification != null) {
+                lastProxyNotification = state.topProxyNotification
+            }
+        }
+        val displayProxyNotification = state.topProxyNotification ?: lastProxyNotification
         AnimatedVisibility(
             visible = state.topProxyNotification != null,
             enter = fadeIn() + expandVertically(),
             exit = fadeOut() + shrinkVertically()
         ) {
-            state.topProxyNotification?.let { notification ->
-                ProxyErrorTopBanner(
-                    notification = notification,
-                    onEdit = { serverId ->
-                        onDismissProxyNotification()
-                        onNavigateToEditProxy(serverId)
+            displayProxyNotification?.let { notification ->
+                PaabStatusBanner(
+                    message = notification.message,
+                    type = StatusBannerType.Error,
+                    actionLabel = "Edit",
+                    onAction = {
+                        if (state.topProxyNotification != null) {
+                            onDismissProxyNotification()
+                            onNavigateToEditProxy(notification.serverId)
+                        }
                     },
-                    onDismiss = onDismissProxyNotification
+                    onDismiss = {
+                        if (state.topProxyNotification != null) {
+                            onDismissProxyNotification()
+                        }
+                    }
                 )
             }
         }
@@ -177,17 +194,16 @@ fun SettingsScreen(
             PaabStatusBanner(
                 message = state.errorMessage,
                 type = StatusBannerType.Error,
+                onDismiss = onDismissError,
                 modifier = Modifier.fillMaxWidth()
             )
         }
 
         if (state.exportMessage != null) {
-            Text(
-                text = state.exportMessage,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.primary,
+            PaabStatusBanner(
+                message = state.exportMessage,
+                type = StatusBannerType.Info,
+                onDismiss = onDismissExportMessage,
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -611,67 +627,6 @@ internal fun validateProxyCredentials(username: String, password: String): Strin
         return "Username is required when password is provided."
     }
     return null
-}
-
-@Composable
-private fun ProxyErrorTopBanner(
-    notification: ProxyErrorNotification,
-    onEdit: (String) -> Unit,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    androidx.compose.material3.Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .figmaDropShadow(style = FigmaShadowStyle.Sm, radius = 16.dp),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.error),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Icon(
-                painter = painterResource(id = R.drawable.ic_huge_alert_circle),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(20.dp)
-            )
-            Text(
-                text = notification.message,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            SettingsPrimaryButton(
-                text = "Edit",
-                width = 58.dp,
-                height = 36.dp,
-                radius = 8.dp,
-                onClick = { onEdit(notification.serverId) }
-            )
-            SquareIconButton(
-                iconRes = R.drawable.ic_huge_multiplication_sign,
-                contentDescription = "Dismiss",
-                containerColor = MaterialTheme.colorScheme.background,
-                contentColor = MaterialTheme.colorScheme.primary,
-                size = 36.dp,
-                iconSize = 16.dp,
-                radius = 8.dp,
-                elevation = 0.dp,
-                onClick = onDismiss
-            )
-        }
-    }
 }
 
 internal fun proxyCardDescription(isProxyEnabled: Boolean, currentIpGeoText: String?): String {

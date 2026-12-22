@@ -306,11 +306,24 @@ fun SubscriptionsScreen(
                     }
 
                     if (selectedPodcast.episodesUnavailable) {
-                        PaabStatusBanner(
-                            message = "Episodes could not be loaded. Use Refresh on the podcast card to try again.",
-                            type = StatusBannerType.Error,
-                            modifier = Modifier.padding(horizontal = 2.dp)
-                        )
+                        val isRefreshingSelected = selectedPodcast.id in state.refreshingPodcastIds || state.isRefreshingAll
+                        if (isRefreshingSelected) {
+                            PaabStatusBanner(
+                                message = "Refreshing episodes...",
+                                type = StatusBannerType.Loading,
+                                modifier = Modifier.padding(horizontal = 2.dp)
+                            )
+                        } else {
+                            PaabStatusBanner(
+                                message = "Episodes could not be loaded. Refresh to try again.",
+                                type = StatusBannerType.Error,
+                                actionLabel = "Refresh",
+                                onAction = { onRefreshPodcast(selectedPodcast.id) },
+                                modifier = Modifier
+                                    .padding(horizontal = 2.dp)
+                                    .testTag("subscriptions_episodes_unavailable_banner")
+                            )
+                        }
                     } else {
                         LazyColumn(
                             modifier = Modifier

@@ -497,6 +497,7 @@ class SubscriptionsScreenTest {
 
     @Test
     fun episodeLoadFailureStaysScopedWhileOtherPodcastRemainsUsable() {
+        var refreshedPodcastId: Long? = null
         val failedPodcast = podcast(1L, "Failed podcast", "Missing episode").copy(
             episodes = emptyList(),
             totalEpisodeCount = 0,
@@ -511,19 +512,48 @@ class SubscriptionsScreenTest {
                     state = SubscriptionsUiState(
                         actionErrorMessage = "Some podcast episodes could not be loaded.",
                         podcasts = listOf(failedPodcast, healthyPodcast)
-                    )
+                    ),
+                    onRefreshPodcast = { refreshedPodcastId = it }
                 )
             }
         }
 
         composeRule.onNodeWithText(
-            "Episodes could not be loaded. Use Refresh on the podcast card to try again."
+            "Episodes could not be loaded. Refresh to try again."
         ).assertIsDisplayed()
+        composeRule.onNode(
+            hasText("Refresh") and hasAnyAncestor(hasTestTag("subscriptions_episodes_unavailable_banner"))
+        ).performClick()
+        composeRule.runOnIdle { assertEquals(1L, refreshedPodcastId) }
         composeRule.onNodeWithTag("subscriptions_podcast_pager").performTouchInput {
             swipeToNextPodcast()
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Healthy episode").assertIsDisplayed()
+    }
+
+    @Test
+    fun episodeLoadFailureShowsLoadingBannerWhileRefreshing() {
+        val failedPodcast = podcast(1L, "Failed podcast", "Missing episode").copy(
+            episodes = emptyList(),
+            totalEpisodeCount = 0,
+            unlistenedEpisodeCount = 0,
+            errorMessage = "Episodes unavailable. Refresh this podcast to try again.",
+            episodesUnavailable = true
+        )
+        composeRule.setContent {
+            PaabTheme {
+                SubscriptionsScreen(
+                    state = SubscriptionsUiState(
+                        refreshingPodcastIds = setOf(1L),
+                        podcasts = listOf(failedPodcast)
+                    )
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Refreshing episodes...").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Dismiss").assertDoesNotExist()
     }
 
     @Test

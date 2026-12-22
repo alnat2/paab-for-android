@@ -551,6 +551,12 @@ fun PaabStatusBanner(
         StatusBannerType.Info, StatusBannerType.Loading -> MaterialTheme.colorScheme.outline
     }
 
+    val resolvedActionLabel = actionLabel?.takeIf { !it.isBlank() && type != StatusBannerType.Loading && onAction != null }
+    val resolvedOnAction = onAction.takeIf { type != StatusBannerType.Loading && !actionLabel.isNullOrBlank() }
+    val resolvedOnDismiss = onDismiss.takeIf { type != StatusBannerType.Loading }
+    val hasAction = resolvedActionLabel != null && resolvedOnAction != null
+    val hasDismiss = resolvedOnDismiss != null
+
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -567,25 +573,48 @@ fun PaabStatusBanner(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = message,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f)
-            )
+            if (hasAction && hasDismiss) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = message,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    PaabButton(
+                        text = resolvedActionLabel,
+                        primary = true,
+                        outlined = true,
+                        height = 32.dp,
+                        radius = 6.dp,
+                        onClick = resolvedOnAction
+                    )
+                }
+            } else {
+                Text(
+                    text = message,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+            }
 
-            if (type != StatusBannerType.Loading && actionLabel != null && onAction != null) {
+            if (hasAction && !hasDismiss) {
                 PaabButton(
-                    text = actionLabel,
+                    text = resolvedActionLabel,
                     primary = true,
                     outlined = true,
                     height = 32.dp,
                     radius = 6.dp,
-                    onClick = onAction
+                    onClick = resolvedOnAction
                 )
-            } else if (type != StatusBannerType.Loading && onDismiss != null) {
+            } else if (hasDismiss) {
                 SquareIconButton(
                     iconRes = R.drawable.ic_huge_multiplication_sign,
                     contentDescription = "Dismiss",
@@ -596,7 +625,7 @@ fun PaabStatusBanner(
                     radius = 10.dp,
                     shadowStyle = FigmaShadowStyle.Sm,
                     elevation = 1.dp,
-                    onClick = onDismiss
+                    onClick = resolvedOnDismiss
                 )
             }
         }

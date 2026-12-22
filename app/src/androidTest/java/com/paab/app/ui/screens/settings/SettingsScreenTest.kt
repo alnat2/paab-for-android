@@ -25,14 +25,12 @@ class SettingsScreenTest {
         composeRule.setContent {
             PaabTheme {
                 SettingsScreen(
-                    state = SettingsUiState(
-                        lastRefreshHeaderText = "Last refresh today at 03:04"
-                    )
+                    state = SettingsUiState()
                 )
             }
         }
 
-        composeRule.onNodeWithText("Last refresh today at 03:04").assertIsDisplayed()
+        composeRule.onNodeWithText("Settings").assertIsDisplayed()
         composeRule.onNodeWithText("Auto refresh").assertIsDisplayed()
         composeRule.onNodeWithText("Use SOCKS5 proxy").assertIsDisplayed()
         composeRule.onNodeWithText("Turn on if direct connection update fails.").assertIsDisplayed()
@@ -101,7 +99,7 @@ class SettingsScreenTest {
     }
 
     @Test
-    fun socksProxyAccordionRevealsProxyInputs() {
+    fun socksProxyAccordionRevealsProxyControls() {
         composeRule.setContent {
             PaabTheme {
                 SettingsScreen(
@@ -114,8 +112,9 @@ class SettingsScreenTest {
             }
         }
 
-        composeRule.onNodeWithText("Proxy settings").assertIsDisplayed()
-        composeRule.onNodeWithText("Save settings").assertIsDisplayed()
+        composeRule.onNodeWithText("Choose proxy server").assertIsDisplayed()
+        composeRule.onNodeWithText("No proxy set up. Add at least one").assertIsDisplayed()
+        composeRule.onNodeWithText("Add new proxy").assertIsDisplayed()
     }
 
     @Test
@@ -145,5 +144,75 @@ class SettingsScreenTest {
         }
 
         composeRule.onNodeWithText("Current app build: Paab v1.0.17").assertIsDisplayed()
+    }
+
+    @Test
+    fun settingsErrorBannerCanBeDismissed() {
+        var dismissed = 0
+        composeRule.setContent {
+            PaabTheme {
+                SettingsScreen(
+                    state = SettingsUiState(errorMessage = "Could not write to selected file."),
+                    onDismissError = { dismissed += 1 }
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Could not write to selected file.").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Dismiss")
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.runOnIdle { assertEquals(1, dismissed) }
+    }
+
+    @Test
+    fun settingsProxyNotificationDisplaysEditAndDismiss() {
+        var editedServerId: String? = null
+        var dismissed = 0
+        composeRule.setContent {
+            PaabTheme {
+                SettingsScreen(
+                    state = SettingsUiState(
+                        topProxyNotification = ProxyErrorNotification(
+                            serverId = "proxy-1",
+                            serverName = "EU Proxy",
+                            message = "Proxy EU Proxy connection failed"
+                        )
+                    ),
+                    onNavigateToEditProxy = { editedServerId = it },
+                    onDismissProxyNotification = { dismissed += 1 }
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Proxy EU Proxy connection failed").assertIsDisplayed()
+        composeRule.onNodeWithText("Edit").assertIsDisplayed().performClick()
+        composeRule.runOnIdle {
+            assertEquals("proxy-1", editedServerId)
+            assertEquals(1, dismissed)
+        }
+        composeRule.onNodeWithContentDescription("Dismiss").assertIsDisplayed().performClick()
+        composeRule.runOnIdle {
+            assertEquals(2, dismissed)
+        }
+    }
+
+    @Test
+    fun settingsExportMessageBannerCanBeDismissed() {
+        var dismissed = 0
+        composeRule.setContent {
+            PaabTheme {
+                SettingsScreen(
+                    state = SettingsUiState(exportMessage = "OPML export saved."),
+                    onDismissExportMessage = { dismissed += 1 }
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("OPML export saved.").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Dismiss")
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.runOnIdle { assertEquals(1, dismissed) }
     }
 }

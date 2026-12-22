@@ -154,6 +154,87 @@ class PaabStatusBannerTest {
     }
 
     @Test
+    fun errorBannerWithActionAndDismissDisplaysBothAndInvokesSeparately() {
+        var actionCalls = 0
+        var dismissCalls = 0
+
+        composeRule.setContent {
+            PaabTheme {
+                PaabStatusBanner(
+                    message = "Failed to refresh 1 podcast(s):\nUWP: connection closed",
+                    type = StatusBannerType.Error,
+                    actionLabel = "Try again",
+                    onAction = { actionCalls += 1 },
+                    onDismiss = { dismissCalls += 1 }
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Failed to refresh 1 podcast(s):\nUWP: connection closed").assertIsDisplayed()
+        composeRule.onNodeWithText("Try again")
+            .assertIsDisplayed()
+            .assertHasClickAction()
+            .performClick()
+        composeRule.onNodeWithContentDescription("Dismiss")
+            .assertIsDisplayed()
+            .assertHasClickAction()
+            .performClick()
+
+        composeRule.runOnIdle {
+            assertEquals(1, actionCalls)
+            assertEquals(1, dismissCalls)
+        }
+    }
+
+    @Test
+    fun unsubscribeUndoBannerDisplaysUndoAndDismissAndInvokesSeparately() {
+        var undoCalls = 0
+        var dismissCalls = 0
+
+        composeRule.setContent {
+            PaabTheme {
+                UnsubscribeUndoBanner(
+                    podcastTitle = "The Watch",
+                    secondsRemaining = 15,
+                    onUndo = { undoCalls += 1 },
+                    onDismiss = { dismissCalls += 1 }
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("The Watch podcast will be unsubscribed in 15 sec").assertIsDisplayed()
+        composeRule.onNodeWithText("Undo")
+            .assertIsDisplayed()
+            .assertHasClickAction()
+            .performClick()
+        composeRule.onNodeWithContentDescription("Dismiss")
+            .assertIsDisplayed()
+            .assertHasClickAction()
+            .performClick()
+
+        composeRule.runOnIdle {
+            assertEquals(1, undoCalls)
+            assertEquals(1, dismissCalls)
+        }
+    }
+
+    @Test
+    fun unsubscribeUndoBannerAddsLeadingTheWhenMissing() {
+        composeRule.setContent {
+            PaabTheme {
+                UnsubscribeUndoBanner(
+                    podcastTitle = "Decoder Ring",
+                    secondsRemaining = 10,
+                    onUndo = {},
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("The Decoder Ring podcast will be unsubscribed in 10 sec").assertIsDisplayed()
+    }
+
+    @Test
     fun loadingBannerCannotBeDismissedEvenWhenOnDismissProvided() {
         var dismissCalls = 0
         var actionCalls = 0

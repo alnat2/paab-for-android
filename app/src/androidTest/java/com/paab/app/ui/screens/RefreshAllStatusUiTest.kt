@@ -5,8 +5,6 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import com.paab.app.ui.screens.settings.SettingsScreen
-import com.paab.app.ui.screens.settings.SettingsUiState
 import com.paab.app.ui.screens.subscriptions.SubscriptionPodcastUi
 import com.paab.app.ui.screens.subscriptions.SubscriptionsScreen
 import com.paab.app.ui.screens.subscriptions.SubscriptionsUiState
@@ -46,6 +44,7 @@ class RefreshAllStatusUiTest {
         }
 
         composeRule.onNodeWithText(REFRESH_ERROR).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Dismiss").assertIsDisplayed()
         composeRule.onNodeWithText("Try again").performClick()
         composeRule.runOnIdle { assertEquals(1, retryCount) }
     }
@@ -65,21 +64,35 @@ class RefreshAllStatusUiTest {
         }
 
         composeRule.onNodeWithText(REFRESH_ERROR).assertIsDisplayed()
+        composeRule.onNodeWithText("Try again").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Dismiss").performClick()
         composeRule.runOnIdle { assertEquals(1, dismissedCount) }
     }
 
     @Test
-    fun settingsKeepsShowingPreviousSuccessfulRefreshText() {
+    fun subscriptionsKeepsShowingPreviousSuccessfulRefreshText() {
         composeRule.setContent {
             PaabTheme {
-                SettingsScreen(
-                    state = SettingsUiState(lastRefreshHeaderText = PREVIOUS_LAST_REFRESH)
+                SubscriptionsScreen(
+                    state = SubscriptionsUiState(
+                        lastRefreshHeaderText = PREVIOUS_LAST_REFRESH,
+                        podcasts = listOf(
+                            SubscriptionPodcastUi(
+                                id = 1L,
+                                title = "Available podcast",
+                                description = "Previously stored podcast",
+                                imageUrl = null,
+                                totalEpisodeCount = 0,
+                                unlistenedEpisodeCount = 0,
+                                episodes = emptyList()
+                            )
+                        )
+                    )
                 )
             }
         }
 
-        composeRule.onNodeWithText(PREVIOUS_LAST_REFRESH).assertIsDisplayed()
+        composeRule.onNodeWithText(PREVIOUS_LAST_REFRESH, substring = true).assertIsDisplayed()
     }
 
     private companion object {

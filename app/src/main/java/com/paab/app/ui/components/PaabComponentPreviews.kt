@@ -331,6 +331,70 @@ private fun AudiobookComponentsPreview() {
     }
 }
 
+@Preview(
+    name = "status banners / 360",
+    widthDp = 360,
+    heightDp = 900,
+    showBackground = true
+)
+@Composable
+private fun StatusBannersPreview() {
+    PreviewScaffold {
+        PreviewLabel("Error + Action (1613:3282)")
+        PaabStatusBanner(
+            message = "Refresh failed for \"The Watch\" podcast",
+            type = StatusBannerType.Error,
+            actionLabel = "Try again",
+            onAction = {}
+        )
+
+        PreviewLabel("Notice + Action (1613:3298)")
+        PaabStatusBanner(
+            message = "The watch podcast will be unsubscribed in 15 sec",
+            type = StatusBannerType.Info,
+            actionLabel = "Undo",
+            onAction = {}
+        )
+
+        PreviewLabel("Error + Dismiss (1669:19859)")
+        PaabStatusBanner(
+            message = "Imported 8 podcasts (1 skipped)",
+            type = StatusBannerType.Error,
+            onDismiss = {}
+        )
+
+        PreviewLabel("Notice + Dismiss (1613:9900)")
+        PaabStatusBanner(
+            message = "Podcast added successfully",
+            type = StatusBannerType.Info,
+            onDismiss = {}
+        )
+
+        PreviewLabel("Error + Action + Dismiss (1908:10584)")
+        PaabStatusBanner(
+            message = "Refresh failed for \"The Watch\" podcast",
+            type = StatusBannerType.Error,
+            actionLabel = "Try again",
+            onAction = {},
+            onDismiss = {}
+        )
+
+        PreviewLabel("Notice + Action + Dismiss (1908:10599)")
+        UnsubscribeUndoBanner(
+            podcastTitle = "The Watch",
+            secondsRemaining = 15,
+            onUndo = {},
+            onDismiss = {}
+        )
+
+        PreviewLabel("Loading")
+        PaabStatusBanner(
+            message = "Importing OPML podcasts...",
+            type = StatusBannerType.Loading
+        )
+    }
+}
+
 @Composable
 private fun PreviewLabel(text: String) {
     Text(
