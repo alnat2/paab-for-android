@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -17,6 +18,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -29,6 +31,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.paab.app.data.local.PaabDatabase
+import com.paab.app.data.local.entity.PodcastEntity
 import com.paab.app.data.local.preferences.FakeAppSettingsStore
 import com.paab.app.data.network.ProxyHttpClientFactory
 import com.paab.app.data.network.resolver.AudioLinkResolver
@@ -128,7 +131,7 @@ class PaabStatusBannerTest {
             PaabTheme {
                 if (visible) {
                     PaabStatusBanner(
-                        message = "Imported 8 podcasts (1 skipped)",
+                        message = "Imported 8 podcasts, 1 failed",
                         type = StatusBannerType.Error,
                         actionLabel = null,
                         onAction = null,
@@ -141,7 +144,7 @@ class PaabStatusBannerTest {
             }
         }
 
-        composeRule.onNodeWithText("Imported 8 podcasts (1 skipped)").assertIsDisplayed()
+        composeRule.onNodeWithText("Imported 8 podcasts, 1 failed").assertIsDisplayed()
         composeRule.onNodeWithText("Details").assertDoesNotExist()
         composeRule.onNodeWithContentDescription("Dismiss")
             .assertIsDisplayed()
@@ -150,7 +153,7 @@ class PaabStatusBannerTest {
 
         composeRule.waitForIdle()
         assertEquals(1, dismissCount)
-        composeRule.onNodeWithText("Imported 8 podcasts (1 skipped)").assertDoesNotExist()
+        composeRule.onNodeWithText("Imported 8 podcasts, 1 failed").assertDoesNotExist()
     }
 
     @Test
@@ -435,7 +438,7 @@ class PaabStatusBannerTest {
             composeRule.waitForIdle()
 
             assertEquals(1, refreshCount)
-            composeRule.onNodeWithText("Imported 1 podcasts (1 skipped)").assertIsDisplayed()
+            composeRule.onNodeWithText("Imported 1 podcast, 1 failed").assertIsDisplayed()
             composeRule.onNodeWithText("Details").assertDoesNotExist()
             composeRule.onNodeWithContentDescription("Dismiss")
                 .assertIsDisplayed()
@@ -443,7 +446,7 @@ class PaabStatusBannerTest {
 
             composeRule.waitForIdle()
             assertNull(viewModel.bannerState.value)
-            composeRule.onNodeWithText("Imported 1 podcasts (1 skipped)").assertDoesNotExist()
+            composeRule.onNodeWithText("Imported 1 podcast, 1 failed").assertDoesNotExist()
 
             // 4. Reopening Add Podcast even without begin() renders the form, never "Import completed".
             composeRule.runOnIdle {
@@ -596,10 +599,252 @@ class PaabStatusBannerTest {
             }
             composeRule.waitForIdle()
             assertEquals(1, refreshCount)
-            composeRule.onNodeWithText("Imported 1 podcasts").assertIsDisplayed()
+            composeRule.onNodeWithText("Imported 1 podcast").assertIsDisplayed()
             assertEquals(1, database.podcastDao().getAllPodcasts().size)
         } finally {
             allowResponse.countDown()
+            opmlFile.delete()
+            server.close()
+            serverThread.join(1_000L)
+        }
+    }
+
+    @Test
+    fun opmlDuplicatesOnlyShowsInfoBannerWithAlreadyAddedAndDoesNotDuplicate() {
+        val existingUrl = "http://127.0.0.1:9/existing.xml"
+        database.podcastDao().insert(
+            PodcastEntity(
+                feedUrl = existingUrl,
+                title = "Existing Podcast",
+                description = "Desc",
+                author = "Author",
+                artworkUrl = "",
+                link = "",
+                lastBuildDate = "",
+                lastRefreshedAt = 0L
+            )
+        )
+
+        val opmlFile = File(context.cacheDir, "test_duplicates_only.opml")
+        opmlFile.writeText(
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <opml version="2.0">
+              <body>
+                <outline text="Existing" title="Existing" xmlUrl="$existingUrl" />
+              </body>
+            </opml>
+            """.trimIndent()
+        )
+
+        try {
+            val viewModel = createViewModel()
+            lateinit var navController: NavHostController
+            composeRule.setContent {
+                navController = rememberNavController()
+                val addPodcastState by viewModel.state.collectAsStateWithLifecycle()
+                val bannerState by viewModel.bannerState.collectAsStateWithLifecycle()
+                PaabTheme {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        NavHost(
+                            navController = navController,
+                            startDestination = Screen.Home.route
+                        ) {
+                            composable(Screen.Home.route) { Text("Home") }
+                            dialog(
+                                route = Screen.AddPodcast.route,
+                                dialogProperties = DialogProperties(usePlatformDefaultWidth = false)
+                            ) {
+                                AddPodcastDialogContent(
+                                    addPodcastState = addPodcastState,
+                                    addPodcastViewModel = viewModel,
+                                    onDismiss = {
+                                        viewModel.reset()
+                                        navController.popBackStack()
+                                    },
+                                    onSubmitValidRss = {},
+                                    onSubmitValidAudio = {},
+                                    onLaunchOpmlPicker = {}
+                                )
+                            }
+                        }
+                        AddPodcastBannerHost(
+                            bannerState = bannerState,
+                            onRetryLastAction = {},
+                            onDismiss = { viewModel.dismissBanner() },
+                            modifier = Modifier.align(Alignment.TopCenter)
+                        )
+                    }
+                }
+            }
+
+            composeRule.runOnIdle {
+                openAddPodcastModal(navController, viewModel, AddPodcastMode.ImportOpmlFile)
+                handleOpmlPicked(
+                    uri = Uri.fromFile(opmlFile),
+                    navController = navController,
+                    addPodcastViewModel = viewModel,
+                    onSuccess = {}
+                )
+            }
+
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
+                viewModel.bannerState.value?.type == StatusBannerType.Info
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithText("No podcasts imported (1 already added)").assertIsDisplayed()
+            composeRule.onNodeWithContentDescription("Dismiss")
+                .assertIsDisplayed()
+                .performClick()
+            composeRule.waitForIdle()
+            assertNull(viewModel.bannerState.value)
+            assertEquals(1, database.podcastDao().getAllPodcasts().size)
+        } finally {
+            opmlFile.delete()
+        }
+    }
+
+    @Test
+    fun opmlMixedImportedDuplicateAndFailureShowsErrorBannerWithSeparateCountsAt320dp() {
+        val server = ServerSocket(0)
+        val serverThread = thread(isDaemon = true) {
+            val rssXml = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <rss version="2.0">
+                  <channel>
+                    <title>New Podcast</title>
+                    <description>Test feed</description>
+                    <item>
+                      <title>Episode 1</title>
+                      <guid>ep-new</guid>
+                      <enclosure url="https://example.com/new.mp3" type="audio/mpeg" />
+                    </item>
+                  </channel>
+                </rss>
+            """.trimIndent()
+            while (!server.isClosed) {
+                try {
+                    server.accept().use { socket ->
+                        val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                        val requestLine = reader.readLine().orEmpty()
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val responseBytes = if (requestLine.contains("/good.xml")) {
+                            val body = rssXml.toByteArray(StandardCharsets.UTF_8)
+                            ("HTTP/1.1 200 OK\r\n" +
+                                "Content-Type: application/rss+xml\r\n" +
+                                "Content-Length: ${body.size}\r\n" +
+                                "Connection: close\r\n\r\n").toByteArray(StandardCharsets.UTF_8) + body
+                        } else {
+                            ("HTTP/1.1 404 Not Found\r\n" +
+                                "Content-Length: 0\r\n" +
+                                "Connection: close\r\n\r\n").toByteArray(StandardCharsets.UTF_8)
+                        }
+                        socket.getOutputStream().write(responseBytes)
+                        socket.getOutputStream().flush()
+                    }
+                } catch (_: Exception) {
+                    if (server.isClosed) break
+                }
+            }
+        }
+
+        val existingUrl = "http://127.0.0.1:${server.localPort}/existing.xml"
+        database.podcastDao().insert(
+            PodcastEntity(
+                feedUrl = existingUrl,
+                title = "Existing Podcast",
+                description = "Desc",
+                author = "Author",
+                artworkUrl = "",
+                link = "",
+                lastBuildDate = "",
+                lastRefreshedAt = 0L
+            )
+        )
+
+        val opmlFile = File(context.cacheDir, "test_mixed_import.opml")
+        opmlFile.writeText(
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <opml version="2.0">
+              <body>
+                <outline text="Existing" title="Existing" xmlUrl="$existingUrl" />
+                <outline text="Good" title="Good" xmlUrl="http://127.0.0.1:${server.localPort}/good.xml" />
+                <outline text="Broken" title="Broken" xmlUrl="http://127.0.0.1:${server.localPort}/missing.xml" />
+              </body>
+            </opml>
+            """.trimIndent()
+        )
+
+        try {
+            val viewModel = createViewModel()
+            lateinit var navController: NavHostController
+            composeRule.setContent {
+                navController = rememberNavController()
+                val addPodcastState by viewModel.state.collectAsStateWithLifecycle()
+                val bannerState by viewModel.bannerState.collectAsStateWithLifecycle()
+                PaabTheme {
+                    Box(modifier = Modifier.width(320.dp).fillMaxSize()) {
+                        NavHost(
+                            navController = navController,
+                            startDestination = Screen.Home.route
+                        ) {
+                            composable(Screen.Home.route) { Text("Home") }
+                            dialog(
+                                route = Screen.AddPodcast.route,
+                                dialogProperties = DialogProperties(usePlatformDefaultWidth = false)
+                            ) {
+                                AddPodcastDialogContent(
+                                    addPodcastState = addPodcastState,
+                                    addPodcastViewModel = viewModel,
+                                    onDismiss = {
+                                        viewModel.reset()
+                                        navController.popBackStack()
+                                    },
+                                    onSubmitValidRss = {},
+                                    onSubmitValidAudio = {},
+                                    onLaunchOpmlPicker = {}
+                                )
+                            }
+                        }
+                        AddPodcastBannerHost(
+                            bannerState = bannerState,
+                            onRetryLastAction = {},
+                            onDismiss = { viewModel.dismissBanner() },
+                            modifier = Modifier.align(Alignment.TopCenter)
+                        )
+                    }
+                }
+            }
+
+            composeRule.runOnIdle {
+                openAddPodcastModal(navController, viewModel, AddPodcastMode.ImportOpmlFile)
+                handleOpmlPicked(
+                    uri = Uri.fromFile(opmlFile),
+                    navController = navController,
+                    addPodcastViewModel = viewModel,
+                    onSuccess = {}
+                )
+            }
+
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
+                viewModel.bannerState.value?.type == StatusBannerType.Error
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithText("Imported 1 podcast, 1 failed (1 already added)").assertIsDisplayed()
+            composeRule.onNodeWithText("Details").assertDoesNotExist()
+            composeRule.onNodeWithContentDescription("Dismiss")
+                .assertIsDisplayed()
+                .performClick()
+            composeRule.waitForIdle()
+            assertNull(viewModel.bannerState.value)
+            assertEquals(2, database.podcastDao().getAllPodcasts().size)
+        } finally {
             opmlFile.delete()
             server.close()
             serverThread.join(1_000L)

@@ -312,11 +312,7 @@ class AddPodcastViewModel @Inject constructor(
                 _state.value = _state.value.copy(
                     isSubmitting = false
                 )
-                val message = when {
-                    summary.skipped == 0 -> "Imported ${summary.imported} podcasts"
-                    summary.imported > 0 -> "Imported ${summary.imported} podcasts (${summary.skipped} skipped)"
-                    else -> "No podcasts imported (${summary.skipped} skipped)"
-                }
+                val message = formatOpmlImportSummaryMessage(summary)
                 val hasErrors = summary.errors.isNotEmpty()
                 _bannerState.value = AddPodcastBannerUiState(
                     message = message,
@@ -343,6 +339,19 @@ class AddPodcastViewModel @Inject constructor(
         }
     }
 
+}
+
+internal fun formatOpmlImportSummaryMessage(summary: PodcastRepository.OpmlImportSummary): String {
+    val head = if (summary.imported > 0) {
+        val word = if (summary.imported == 1) "podcast" else "podcasts"
+        "Imported ${summary.imported} $word"
+    } else {
+        "No podcasts imported"
+    }
+    val failed = summary.errors.size
+    val alreadyAdded = summary.alreadyAdded
+    val withFailed = if (failed > 0) "$head, $failed failed" else head
+    return if (alreadyAdded > 0) "$withFailed ($alreadyAdded already added)" else withFailed
 }
 
 private suspend fun <T> cancellableResult(block: suspend () -> T): Result<T> = try {

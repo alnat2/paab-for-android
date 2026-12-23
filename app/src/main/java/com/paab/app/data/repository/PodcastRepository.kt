@@ -84,7 +84,7 @@ class PodcastRepository @Inject constructor(
             val existing = podcastDao.getPodcastByFeedUrl(normalizedUrl)
             if (existing != null) {
                 return@withContext Result.failure(
-                    IllegalArgumentException("This podcast is already in your library.")
+                    IllegalArgumentException(DUPLICATE_PODCAST_ERROR)
                 )
             }
 
@@ -298,6 +298,7 @@ class PodcastRepository @Inject constructor(
             }
             val items = OpmlParser.parse(bytes.inputStream())
             var imported = 0
+            var alreadyAdded = 0
             val errors = mutableListOf<String>()
             for ((index, item) in items.withIndex()) {
                 if (index > 0) {
@@ -306,8 +307,9 @@ class PodcastRepository @Inject constructor(
                 addPodcastByFeedUrl(item.xmlUrl)
                     .onSuccess { imported++ }
                     .onFailure { e ->
-                        if (e is IllegalArgumentException && e.message?.contains("already in your library") == true) {
+                        if (e is IllegalArgumentException && e.message == DUPLICATE_PODCAST_ERROR) {
                             // Already subscribed podcast is counted in skipped, but not treated as an import error
+                            alreadyAdded++
                         } else {
                             errors.add("${item.title}: ${e.message ?: "failed to import"}")
                         }
@@ -317,7 +319,8 @@ class PodcastRepository @Inject constructor(
                 OpmlImportSummary(
                     imported = imported,
                     skipped = items.size - imported,
-                    errors = errors
+                    errors = errors,
+                    alreadyAdded = alreadyAdded
                 )
             )
         } catch (e: Exception) {
@@ -394,7 +397,8 @@ class PodcastRepository @Inject constructor(
     data class OpmlImportSummary(
         val imported: Int,
         val skipped: Int,
-        val errors: List<String> = emptyList()
+        val errors: List<String> = emptyList(),
+        val alreadyAdded: Int = (skipped - errors.size).coerceAtLeast(0)
     )
 
     private fun normalizeFeedUrl(url: String): String {
@@ -416,6 +420,7 @@ class PodcastRepository @Inject constructor(
 
     companion object {
         const val MAX_OPML_SIZE_BYTES = 5_000_000
+        private const val DUPLICATE_PODCAST_ERROR = "This podcast is already in your library."
 
         internal fun readLimited(inputStream: InputStream, maxBytes: Int): ByteArray {
             val buffer = ByteArray(maxBytes)

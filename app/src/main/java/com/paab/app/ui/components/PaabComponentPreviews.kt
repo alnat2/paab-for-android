@@ -358,7 +358,7 @@ private fun StatusBannersPreview() {
 
         PreviewLabel("Error + Dismiss (1669:19859)")
         PaabStatusBanner(
-            message = "Imported 8 podcasts (1 skipped)",
+            message = "Imported 8 podcasts, 1 failed",
             type = StatusBannerType.Error,
             onDismiss = {}
         )

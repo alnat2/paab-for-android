@@ -110,6 +110,7 @@ class PodcastRepositoryOpmlTest {
         org.junit.Assert.assertNotNull(summary)
         assertEquals(0, summary?.imported)
         assertEquals(0, summary?.skipped)
+        assertEquals(0, summary?.alreadyAdded)
         assertEquals(0, summary?.errors?.size)
         assertEquals(0, fakePodcastDao.insertCount.get())
         assertEquals(0, fakeEpisodeDao.insertCount.get())
@@ -146,6 +147,7 @@ class PodcastRepositoryOpmlTest {
         org.junit.Assert.assertNotNull(summary)
         assertEquals(0, summary?.imported)
         assertEquals(1, summary?.skipped)
+        assertEquals(1, summary?.alreadyAdded)
         assertTrue(summary?.errors?.isEmpty() == true)
     }
 

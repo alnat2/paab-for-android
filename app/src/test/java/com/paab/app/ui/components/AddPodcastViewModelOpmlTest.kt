@@ -92,7 +92,7 @@ class AddPodcastViewModelOpmlTest {
         val banner = viewModel.bannerState.value
         assertNotNull(banner)
         assertEquals(StatusBannerType.Error, banner?.type)
-        assertEquals("Imported 8 podcasts (1 skipped)", banner?.message)
+        assertEquals("Imported 8 podcasts, 1 failed", banner?.message)
         assertNull(banner?.actionLabel)
 
         testDispatcher.scheduler.advanceTimeBy(10_000L)
@@ -132,7 +132,7 @@ class AddPodcastViewModelOpmlTest {
 
         val banner = viewModel.bannerState.value
         assertEquals(StatusBannerType.Info, banner?.type)
-        assertEquals("No podcasts imported (3 skipped)", banner?.message)
+        assertEquals("No podcasts imported (3 already added)", banner?.message)
         assertNull(banner?.actionLabel)
 
         testDispatcher.scheduler.advanceTimeBy(5_000L)
@@ -307,5 +307,137 @@ class AddPodcastViewModelOpmlTest {
         assertFalse(viewModel.state.value.isSubmitting)
         assertEquals(StatusBannerType.Info, viewModel.bannerState.value?.type)
         assertEquals("Imported 2 podcasts", viewModel.bannerState.value?.message)
+    }
+
+    @Test
+    fun importOpml_withMixedDuplicatesAndErrors_setsErrorBannerWithSeparateCounts() = runTest {
+        val uri = mock(Uri::class.java)
+        val stream = ByteArrayInputStream(ByteArray(0))
+        val podcastRepository = mock(PodcastRepository::class.java)
+        `when`(contentResolver.openInputStream(uri)).thenReturn(stream)
+        `when`(podcastRepository.importOpml(stream))
+            .thenReturn(
+                Result.success(
+                    PodcastRepository.OpmlImportSummary(
+                        imported = 1,
+                        skipped = 7,
+                        errors = listOf("Feed A: HTTP 404", "Feed B: timeout"),
+                        alreadyAdded = 5
+                    )
+                )
+            )
+
+        val viewModel = AddPodcastViewModel(
+            context = context,
+            podcastRepository = podcastRepository,
+            singleTrackRepository = singleTrackRepository,
+            savedStateHandle = SavedStateHandle()
+        )
+
+        viewModel.importOpml(uri) {}
+        awaitImportCompletion(viewModel)
+
+        val banner = viewModel.bannerState.value
+        assertEquals(StatusBannerType.Error, banner?.type)
+        assertEquals("Imported 1 podcast, 2 failed (5 already added)", banner?.message)
+        assertNull(banner?.actionLabel)
+    }
+
+    @Test
+    fun formatOpmlImportSummaryMessage_coversAllCountCombinationsAndPluralization() {
+        assertEquals(
+            "Imported 1 podcast",
+            formatOpmlImportSummaryMessage(
+                PodcastRepository.OpmlImportSummary(imported = 1, skipped = 0)
+            )
+        )
+        assertEquals(
+            "Imported 2 podcasts",
+            formatOpmlImportSummaryMessage(
+                PodcastRepository.OpmlImportSummary(imported = 2, skipped = 0)
+            )
+        )
+        assertEquals(
+            "Imported 1 podcast (7 already added)",
+            formatOpmlImportSummaryMessage(
+                PodcastRepository.OpmlImportSummary(imported = 1, skipped = 7, alreadyAdded = 7)
+            )
+        )
+        assertEquals(
+            "Imported 1 podcast, 7 failed",
+            formatOpmlImportSummaryMessage(
+                PodcastRepository.OpmlImportSummary(
+                    imported = 1,
+                    skipped = 7,
+                    errors = List(7) { "Feed $it: error" },
+                    alreadyAdded = 0
+                )
+            )
+        )
+        assertEquals(
+            "Imported 1 podcast, 2 failed (5 already added)",
+            formatOpmlImportSummaryMessage(
+                PodcastRepository.OpmlImportSummary(
+                    imported = 1,
+                    skipped = 7,
+                    errors = listOf("A: 404", "B: 500"),
+                    alreadyAdded = 5
+                )
+            )
+        )
+        assertEquals(
+            "No podcasts imported (3 already added)",
+            formatOpmlImportSummaryMessage(
+                PodcastRepository.OpmlImportSummary(imported = 0, skipped = 3, alreadyAdded = 3)
+            )
+        )
+        assertEquals(
+            "No podcasts imported, 3 failed",
+            formatOpmlImportSummaryMessage(
+                PodcastRepository.OpmlImportSummary(
+                    imported = 0,
+                    skipped = 3,
+                    errors = List(3) { "Feed $it: error" },
+                    alreadyAdded = 0
+                )
+            )
+        )
+        assertEquals(
+            "No podcasts imported, 2 failed (3 already added)",
+            formatOpmlImportSummaryMessage(
+                PodcastRepository.OpmlImportSummary(
+                    imported = 0,
+                    skipped = 5,
+                    errors = listOf("A: 404", "B: 500"),
+                    alreadyAdded = 3
+                )
+            )
+        )
+        assertEquals(
+            "No podcasts imported",
+            formatOpmlImportSummaryMessage(
+                PodcastRepository.OpmlImportSummary(imported = 0, skipped = 0)
+            )
+        )
+        assertEquals(
+            "Imported 2 podcasts (1 already added)",
+            formatOpmlImportSummaryMessage(
+                PodcastRepository.OpmlImportSummary(imported = 2, skipped = 1, alreadyAdded = 1)
+            )
+        )
+        // Clamping when skipped < errors.size and negative input guards
+        val clamped = PodcastRepository.OpmlImportSummary(
+            imported = 1,
+            skipped = 1,
+            errors = listOf("A: 404", "B: 500")
+        )
+        assertEquals(0, clamped.alreadyAdded)
+        assertEquals("Imported 1 podcast, 2 failed", formatOpmlImportSummaryMessage(clamped))
+        assertEquals(
+            "No podcasts imported",
+            formatOpmlImportSummaryMessage(
+                PodcastRepository.OpmlImportSummary(imported = -1, skipped = 0, alreadyAdded = -2)
+            )
+        )
     }
 }
