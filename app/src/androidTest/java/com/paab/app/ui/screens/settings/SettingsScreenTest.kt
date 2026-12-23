@@ -215,4 +215,21 @@ class SettingsScreenTest {
             .performClick()
         composeRule.runOnIdle { assertEquals(1, dismissed) }
     }
+
+    @Test
+    fun socksProxyCardDisplaysIpAndGeoUnknown() {
+        val display = formatIpGeoText("84.32.190.246", "Unknown")
+        composeRule.setContent {
+            PaabTheme {
+                SettingsScreen(
+                    state = SettingsUiState(
+                        isProxyEnabled = true,
+                        currentIpGeoText = display
+                    )
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Current IP: 84.32.190.246\nGeo: Unknown").assertIsDisplayed()
+    }
 }

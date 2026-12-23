@@ -9,7 +9,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
@@ -62,15 +61,7 @@ open class ProxyHealthService @Inject constructor(
 
         val testClient = clientBuilder.build()
 
-        val probeResult = runCatching {
-            executeProbe(testClient, "https://ipinfo.io/json")
-        }.recoverCatching {
-            executeProbe(testClient, "https://api.country.is")
-        }.recoverCatching {
-            executeProbe(testClient, "http://ip-api.com/json/?fields=query,countryCode,status")
-        }.recoverCatching {
-            executeProbe(testClient, "https://api.ipify.org?format=json")
-        }
+        val probeResult = executeIpGeoLookup(testClient)
 
         probeResult.fold(
             onSuccess = { (ip, geo) -> ProxyCheckResult.Success(ip, geo) },
@@ -82,17 +73,5 @@ open class ProxyHealthService @Inject constructor(
                 }
             }
         )
-    }
-
-    private fun executeProbe(client: OkHttpClient, url: String): Pair<String, String> {
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", NetworkModule.USER_AGENT)
-            .build()
-        return client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) error("HTTP ${response.code} from $url")
-            val body = response.body?.string().orEmpty()
-            parseIpGeoJson(body) ?: error("Failed to parse response: $body")
-        }
     }
 }

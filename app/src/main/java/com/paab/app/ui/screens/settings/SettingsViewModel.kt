@@ -16,7 +16,9 @@ import com.paab.app.data.repository.PodcastRepository
 import com.paab.app.playback.AutoRefreshScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,6 +42,11 @@ class SettingsViewModel @Inject constructor(
 
     private val _state = MutableStateFlow(SettingsUiState())
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
+
+    private var activeLookupJob: Job? = null
+    private var activeLookupGeneration: Long = 0L
+    private val backgroundCheckJobs = mutableMapOf<String, Job>()
+    private val backgroundCheckGenerations = mutableMapOf<String, Long>()
 
     init {
         viewModelScope.launch {
@@ -70,11 +77,9 @@ class SettingsViewModel @Inject constructor(
             val active = initial.activeProxyServer
             if (initial.isProxyEnabled && active != null) {
                 _state.value = _state.value.copy(
-                    isProxyChecking = true,
-                    currentIpGeoText = "Current IP: Checking...",
-                    activeProxyError = null
+                    currentIpGeoText = "Current IP: Checking..."
                 )
-                verifyProxyConnection(active, isBackgroundAddOrEdit = false)
+                startProxyVerification(active)
             } else {
                 loadCurrentIpGeo()
             }
@@ -97,15 +102,65 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    private fun nextForegroundLookupGeneration(): Long {
+        activeLookupJob?.cancel()
+        activeLookupGeneration += 1L
+        return activeLookupGeneration
+    }
+
+    private fun nextBackgroundCheckGeneration(serverId: String): Long {
+        backgroundCheckJobs.remove(serverId)?.cancel()
+        val next = (backgroundCheckGenerations[serverId] ?: 0L) + 1L
+        backgroundCheckGenerations[serverId] = next
+        return next
+    }
+
+    private fun invalidateAllBackgroundChecks(vararg extraServerIds: String?) {
+        val ids = (backgroundCheckJobs.keys + backgroundCheckGenerations.keys + extraServerIds.filterNotNull()).toSet()
+        ids.forEach { nextBackgroundCheckGeneration(it) }
+    }
+
+    private fun startProxyVerification(
+        server: ProxyServerConfig,
+        isBackgroundAddOrEdit: Boolean = false
+    ) {
+        val generation = nextForegroundLookupGeneration()
+        val bgGeneration = nextBackgroundCheckGeneration(server.id)
+        _state.value = _state.value.copy(
+            isProxyChecking = true,
+            activeProxyError = null
+        )
+        activeLookupJob = viewModelScope.launch {
+            verifyProxyConnection(
+                server = server,
+                isBackgroundAddOrEdit = isBackgroundAddOrEdit,
+                expectedGeneration = generation,
+                expectedBgGeneration = bgGeneration
+            )
+        }
+    }
+
+    private fun startInactiveBackgroundVerification(server: ProxyServerConfig) {
+        val bgGeneration = nextBackgroundCheckGeneration(server.id)
+        backgroundCheckJobs[server.id] = viewModelScope.launch {
+            verifyProxyConnection(
+                server = server,
+                isBackgroundAddOrEdit = true,
+                expectedGeneration = null,
+                expectedBgGeneration = bgGeneration
+            )
+        }
+    }
+
     fun loadCurrentIpGeo() {
-        viewModelScope.launch {
+        val generation = nextForegroundLookupGeneration()
+        activeLookupJob = viewModelScope.launch {
             _state.value = _state.value.copy(currentIpGeoText = "Current IP: Checking...")
             val result = ipGeoService.fetchCurrentIpGeo()
+            if (generation != activeLookupGeneration) return@launch
             _state.value = _state.value.copy(
                 currentIpGeoText = result.fold(
-                    onSuccess = { (ip, geo) ->
-                        if (geo.isNotBlank() && geo != "Unknown") "Current IP: $ip\nGeo: $geo" else "Current IP: $ip"
-                    },
+                    onSuccess = { (ip, geo) -> formatIpGeoText(ip, geo) },
                     onFailure = { "Current IP: Unavailable" }
                 )
             )
@@ -130,6 +185,7 @@ class SettingsViewModel @Inject constructor(
             val current = appSettingsDataStore.settingsFlow.first()
             proxyHttpClientFactory.updateProxy(current)
             if (!enabled) {
+                invalidateAllBackgroundChecks(current.activeProxyServer?.id, _state.value.activeProxyServer?.id)
                 _state.value = _state.value.copy(
                     isProxyChecking = false,
                     activeProxyError = null,
@@ -141,11 +197,7 @@ class SettingsViewModel @Inject constructor(
                 if (server == null) {
                     _state.value = _state.value.copy(proxyMessage = "No proxy set up. Add at least one.")
                 } else {
-                    _state.value = _state.value.copy(
-                        isProxyChecking = true,
-                        activeProxyError = null
-                    )
-                    verifyProxyConnection(server, isBackgroundAddOrEdit = false)
+                    startProxyVerification(server)
                 }
             }
         }
@@ -158,11 +210,7 @@ class SettingsViewModel @Inject constructor(
             proxyHttpClientFactory.updateProxy(current)
             val server = current.activeProxyServer
             if (server != null) {
-                _state.value = _state.value.copy(
-                    isProxyChecking = true,
-                    activeProxyError = null
-                )
-                verifyProxyConnection(server, isBackgroundAddOrEdit = false)
+                startProxyVerification(server)
             } else {
                 loadCurrentIpGeo()
             }
@@ -219,27 +267,25 @@ class SettingsViewModel @Inject constructor(
         )
 
         viewModelScope.launch {
-            try {
+            val isActive = try {
                 appSettingsDataStore.addProxyServer(newServer)
                 val current = appSettingsDataStore.settingsFlow.first()
                 proxyHttpClientFactory.updateProxy(current)
                 _state.value = _state.value.copy(proxyMessage = "Proxy server saved.")
-
-                val isActive = current.activeProxyServer?.id == newServer.id || wasEmpty
-                if (isActive) {
-                    _state.value = _state.value.copy(
-                        isProxyChecking = true,
-                        activeProxyError = null
-                    )
-                }
-                // Even if the new server is not the active one, run a background health check
-                // to notify the user via topProxyNotification if the credentials or host are invalid.
-                verifyProxyConnection(newServer, isBackgroundAddOrEdit = true)
+                current.isProxyEnabled && current.activeProxyServer?.id == newServer.id
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 _state.value = previousState.copy(
                     proxyMessage = "Failed to add proxy server: ${e.message}"
                 )
+                return@launch
+            }
+            if (isActive) {
+                startProxyVerification(newServer, isBackgroundAddOrEdit = true)
+            } else {
+                // Even if the new server is not the active one, run a background health check
+                // to notify the user via topProxyNotification if the credentials or host are invalid.
+                startInactiveBackgroundVerification(newServer)
             }
         }
         return Result.success(newServer)
@@ -300,20 +346,12 @@ class SettingsViewModel @Inject constructor(
             activeProxyServer = optimisticActive
         )
         viewModelScope.launch {
-            try {
+            val isActive = try {
                 appSettingsDataStore.updateProxyServer(updatedServer)
                 val current = appSettingsDataStore.settingsFlow.first()
                 proxyHttpClientFactory.updateProxy(current)
                 _state.value = _state.value.copy(proxyMessage = "Proxy server updated.")
-
-                val isActive = current.activeProxyServer?.id == updatedServer.id
-                if (isActive) {
-                    _state.value = _state.value.copy(
-                        isProxyChecking = true,
-                        activeProxyError = null
-                    )
-                }
-                verifyProxyConnection(updatedServer, isBackgroundAddOrEdit = true)
+                current.isProxyEnabled && current.activeProxyServer?.id == updatedServer.id
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 _state.value = _state.value.copy(
@@ -321,40 +359,76 @@ class SettingsViewModel @Inject constructor(
                     activeProxyServer = previousState.activeProxyServer,
                     proxyMessage = "Failed to update proxy server: ${e.message ?: "Unknown error"}"
                 )
+                return@launch
+            }
+            if (isActive) {
+                startProxyVerification(updatedServer, isBackgroundAddOrEdit = true)
+            } else {
+                startInactiveBackgroundVerification(updatedServer)
             }
         }
         return Result.success(Unit)
     }
 
-    private suspend fun verifyProxyConnection(server: ProxyServerConfig, isBackgroundAddOrEdit: Boolean) {
+    private suspend fun verifyProxyConnection(
+        server: ProxyServerConfig,
+        isBackgroundAddOrEdit: Boolean,
+        expectedGeneration: Long? = null,
+        expectedBgGeneration: Long? = null
+    ) {
         try {
-            val checkResult = proxyHealthService.checkProxy(server)
+            val checkResult = try {
+                proxyHealthService.checkProxy(server)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val isOnline = try {
+                    proxyHealthService.isDeviceOnline()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    true
+                }
+                if (!isOnline) {
+                    ProxyCheckResult.NoInternet
+                } else {
+                    ProxyCheckResult.ProxyFailed(e.message ?: "Failed to connect to proxy")
+                }
+            }
+            val isCurrentForeground = expectedGeneration != null && expectedGeneration == activeLookupGeneration
+            val isCurrentBg = expectedBgGeneration == null || expectedBgGeneration == backgroundCheckGenerations[server.id]
+            if (!isCurrentForeground && !(isBackgroundAddOrEdit && isCurrentBg)) return
             val current = _state.value
-            val isActive = !isBackgroundAddOrEdit || (current.activeProxyServer?.id == server.id)
+            val serverStillExists = current.proxyServers.any { it.id == server.id }
+            val isActive = if (isBackgroundAddOrEdit) {
+                isCurrentForeground && current.isProxyEnabled && current.activeProxyServer?.id == server.id
+            } else {
+                isCurrentForeground
+            }
+            val canUpdateNotification = isBackgroundAddOrEdit &&
+                isCurrentBg &&
+                serverStillExists &&
+                (expectedGeneration == null || isCurrentForeground)
 
             when (checkResult) {
                 is ProxyCheckResult.Success -> {
-                    val ipGeoDisplay = if (checkResult.geo.isNotBlank() && checkResult.geo != "Unknown") {
-                        "Current IP: ${checkResult.ip}\nGeo: ${checkResult.geo}"
-                    } else {
-                        "Current IP: ${checkResult.ip}"
-                    }
+                    val ipGeoDisplay = formatIpGeoText(checkResult.ip, checkResult.geo)
                     _state.value = _state.value.copy(
-                        isProxyChecking = false,
+                        isProxyChecking = if (isActive) false else current.isProxyChecking,
                         activeProxyError = if (isActive) null else current.activeProxyError,
                         currentIpGeoText = if (isActive) ipGeoDisplay else current.currentIpGeoText
                     )
-                    if (current.topProxyNotification?.serverId == server.id) {
+                    if ((isCurrentForeground || canUpdateNotification) && current.topProxyNotification?.serverId == server.id) {
                         _state.value = _state.value.copy(topProxyNotification = null)
                     }
                 }
                 is ProxyCheckResult.ProxyFailed -> {
                     val errorText = "${server.name} cant connect to proxy"
                     _state.value = _state.value.copy(
-                        isProxyChecking = false,
+                        isProxyChecking = if (isActive) false else current.isProxyChecking,
                         currentIpGeoText = if (isActive) "Current IP: Unavailable" else current.currentIpGeoText,
                         activeProxyError = if (isActive) errorText else current.activeProxyError,
-                        topProxyNotification = if (isBackgroundAddOrEdit) {
+                        topProxyNotification = if (canUpdateNotification) {
                             ProxyErrorNotification(
                                 serverId = server.id,
                                 serverName = server.name,
@@ -366,10 +440,10 @@ class SettingsViewModel @Inject constructor(
                 is ProxyCheckResult.NoInternet -> {
                     val errorText = "No internet connection"
                     _state.value = _state.value.copy(
-                        isProxyChecking = false,
+                        isProxyChecking = if (isActive) false else current.isProxyChecking,
                         currentIpGeoText = if (isActive) "Current IP: Unavailable" else current.currentIpGeoText,
                         activeProxyError = if (isActive) errorText else current.activeProxyError,
-                        topProxyNotification = if (isBackgroundAddOrEdit) {
+                        topProxyNotification = if (canUpdateNotification) {
                             ProxyErrorNotification(
                                 serverId = server.id,
                                 serverName = server.name,
@@ -380,8 +454,11 @@ class SettingsViewModel @Inject constructor(
                 }
             }
         } finally {
-            if (!isBackgroundAddOrEdit) {
+            if (expectedGeneration != null && expectedGeneration == activeLookupGeneration) {
                 _state.value = _state.value.copy(isProxyChecking = false)
+            }
+            if (expectedBgGeneration != null && expectedBgGeneration == backgroundCheckGenerations[server.id]) {
+                backgroundCheckJobs.remove(server.id)
             }
         }
     }
@@ -391,6 +468,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun deleteProxyServer(serverId: String) {
+        nextBackgroundCheckGeneration(serverId)
         viewModelScope.launch {
             if (_state.value.topProxyNotification?.serverId == serverId) {
                 _state.value = _state.value.copy(topProxyNotification = null)
@@ -473,6 +551,11 @@ class SettingsViewModel @Inject constructor(
             )
         }
     }
+}
+
+internal fun formatIpGeoText(ip: String, geo: String): String {
+    val displayGeo = geo.trim().ifBlank { "Unknown" }
+    return "Current IP: $ip\nGeo: $displayGeo"
 }
 
 data class ProxyErrorNotification(
