@@ -240,6 +240,7 @@ fun AudiobooksScreen(
                             durationText = item.durationText,
                             actionIconRes = actionIcon,
                             actionContentDescription = actionContentDescription,
+                            pulseOnActionIconChange = item.type != FilemanagerItemType.Directory,
                             onActionClick = if (item.audiobookId != null) {
                                 { onToggleBookPlaylist(item.audiobookId) }
                             } else null,

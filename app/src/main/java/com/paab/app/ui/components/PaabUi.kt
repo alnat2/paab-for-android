@@ -1,5 +1,9 @@
 package com.paab.app.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -39,8 +43,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -48,6 +56,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -154,6 +164,9 @@ fun SquareIconButton(
     size: Dp = 40.dp,
     iconSize: Dp = 16.dp,
     iconRotating: Boolean = false,
+    pulseOnIconChange: Boolean = false,
+    alpha: Float = 1f,
+    testTag: String? = null,
     radius: Dp = 8.dp,
     border: BorderStroke? = null,
     elevation: Dp = 1.dp,
@@ -162,6 +175,7 @@ fun SquareIconButton(
     onClick: (() -> Unit)? = null
 ) {
     val iconRotation = rotatingIconDegrees(iconRotating)
+    val pulseScale = rememberIconChangePulseScale(iconRes = iconRes, enabled = pulseOnIconChange)
     val shape = RoundedCornerShape(radius)
     val clickModifier = if (onClick == null) {
         if (enabled) Modifier else Modifier.semantics { disabled() }
@@ -182,12 +196,25 @@ fun SquareIconButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
+            .then(
+                if (pulseScale != null || alpha < 1f) {
+                    Modifier.graphicsLayer {
+                        val s = pulseScale?.value ?: 1f
+                        scaleX = s
+                        scaleY = s
+                        this.alpha = alpha
+                    }
+                } else {
+                    Modifier
+                }
+            )
             .size(size)
             .then(shadowModifier)
             .clip(shape)
             .background(containerColor)
             .then(if (border == null) Modifier else Modifier.border(border, shape))
             .then(clickModifier)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .semantics { this.contentDescription = contentDescription }
     ) {
         Icon(
@@ -265,6 +292,34 @@ fun PaabButton(
             )
         }
     }
+}
+
+@Composable
+private fun rememberIconChangePulseScale(
+    iconRes: Int,
+    enabled: Boolean
+): State<Float>? {
+    if (!enabled) return null
+    val scale = remember { Animatable(1f) }
+    var previousIconRes by remember { mutableIntStateOf(iconRes) }
+    LaunchedEffect(iconRes) {
+        if (previousIconRes != iconRes) {
+            previousIconRes = iconRes
+            scale.playScalePulse()
+        }
+    }
+    return scale.asState()
+}
+
+internal suspend fun Animatable<Float, AnimationVector1D>.playScalePulse() {
+    animateTo(
+        targetValue = 1.18f,
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing)
+    )
+    animateTo(
+        targetValue = 1.0f,
+        animationSpec = tween(durationMillis = 200, easing = FastOutLinearInEasing)
+    )
 }
 
 @Composable

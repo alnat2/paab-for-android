@@ -41,6 +41,7 @@ fun FilemanagerItem(
     durationText: String? = null,
     @DrawableRes actionIconRes: Int? = null,
     actionContentDescription: String? = null,
+    pulseOnActionIconChange: Boolean = false,
     onActionClick: (() -> Unit)? = null,
     isHighlighted: Boolean = false,
     isMuted: Boolean = false,
@@ -130,6 +131,7 @@ fun FilemanagerItem(
                 contentColor = actionIconTint,
                 size = 44.dp,
                 iconSize = 24.dp,
+                pulseOnIconChange = pulseOnActionIconChange,
                 radius = 10.dp,
                 shadowStyle = FigmaShadowStyle.Sm,
                 onClick = onActionClick

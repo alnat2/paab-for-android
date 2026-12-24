@@ -1,9 +1,6 @@
 package com.paab.app.ui.components
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutLinearInEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,8 +15,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import com.paab.app.ui.theme.accent
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,9 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,23 +77,11 @@ fun PlayerPlaylistItem(
     LaunchedEffect(downloaded) {
         if (!prevDownloaded && downloaded) {
             prevDownloaded = true
-            try {
-                scale.animateTo(
-                    targetValue = 1.18f,
-                    animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing)
-                )
-                scale.animateTo(
-                    targetValue = 1.0f,
-                    animationSpec = tween(durationMillis = 200, easing = FastOutLinearInEasing)
-                )
-            } finally {
-                withContext(NonCancellable) {
-                    scale.snapTo(1f)
-                }
-            }
+            scale.playScalePulse()
         } else {
             // Track false when file is removed so the next download re-triggers the animation
             prevDownloaded = downloaded
+            scale.snapTo(1f)
         }
     }
 
@@ -261,6 +242,7 @@ fun SubscriptionEpisodeItem(
                         },
                         testTag = "episode_action_icon_playlist",
                         enabled = actionsEnabled,
+                        pulseOnIconChange = true,
                         onClick = if (inPlaylist) onRemoveFromPlaylist else onAddToPlaylist
                     )
                     EpisodeInlineActionButton(
@@ -283,6 +265,7 @@ fun SubscriptionEpisodeItem(
                         },
                         testTag = "episode_action_icon_listened",
                         enabled = actionsEnabled,
+                        pulseOnIconChange = true,
                         onClick = if (isListened) onMarkUnlistened else onMarkListened
                     )
                 }
@@ -417,18 +400,20 @@ private fun EpisodeInlineActionButton(
     testTag: String,
     enabled: Boolean,
     modifier: Modifier = Modifier,
+    pulseOnIconChange: Boolean = false,
     onClick: () -> Unit
 ) {
     SquareIconButton(
         iconRes = iconRes,
         contentDescription = contentDescription,
-        modifier = modifier
-            .testTag(testTag)
-            .alpha(if (enabled) 1f else 0.45f),
+        modifier = modifier,
         containerColor = MaterialTheme.colorScheme.background,
         contentColor = MaterialTheme.colorScheme.primary,
         size = 44.dp,
         iconSize = 24.dp,
+        pulseOnIconChange = pulseOnIconChange,
+        alpha = if (enabled) 1f else 0.45f,
+        testTag = testTag,
         radius = 10.dp,
         border = null,
         elevation = 0.dp,
