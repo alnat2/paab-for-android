@@ -66,6 +66,8 @@ class PodcastRepository @Inject constructor(
     // Serialize mark/retry through filesystem completion; unsubscribe cannot destroy its Room
     // links in the meantime. Additive refresh needs no network lock: Room linearizes its inserts.
     private val markActionMutex = Mutex()
+    @Volatile
+    internal var opmlInterFeedDelayMs: Long = 120L
 
     fun getAllPodcastsFlow(): Flow<List<PodcastEntity>> = podcastDao.getAllPodcastsFlow()
 
@@ -310,7 +312,7 @@ class PodcastRepository @Inject constructor(
             val errors = mutableListOf<String>()
             for ((index, item) in items.withIndex()) {
                 if (index > 0) {
-                    kotlinx.coroutines.delay(120L)
+                    kotlinx.coroutines.delay(opmlInterFeedDelayMs)
                 }
                 addPodcastByFeedUrl(item.xmlUrl)
                     .onSuccess { imported++ }

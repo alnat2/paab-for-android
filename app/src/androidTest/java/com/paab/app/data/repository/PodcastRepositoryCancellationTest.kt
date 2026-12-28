@@ -200,6 +200,8 @@ class PodcastRepositoryCancellationTest {
 
     @Test
     fun importOpml_cancelledDuringInterFeedDelay_propagatesCancellationAndSkipsNextFeed() = runBlocking {
+        // Widen the inter-feed delay for deterministic cancellation timing under emulator/CI load.
+        repository.opmlInterFeedDelayMs = 2_000L
         val feed2Requests = AtomicInteger(0)
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -230,7 +232,8 @@ class PodcastRepositoryCancellationTest {
         withTimeout(5000) {
             db.episodeDao().getAllEpisodesWithPodcastFlow().first { it.isNotEmpty() }
         }
-        withTimeout(3000) { job.cancelAndJoin() }
+        // Must cancel promptly before the 2000ms inter-feed delay expires.
+        withTimeout(1500) { job.cancelAndJoin() }
 
         assertCancelledOutcome(outcome.get())
         assertEquals(0, feed2Requests.get())
@@ -238,18 +241,34 @@ class PodcastRepositoryCancellationTest {
     }
 
     @Test
-    fun refreshAllPodcasts_cancelledDuringRetryDelay_propagatesCancellationWithoutTimestampWrite() = runBlocking {
+    fun refreshAllPodcasts_cancelledBeforeRecoveryRetry_propagatesCancellationWithoutTimestampWrite() = runBlocking {
         db.podcastDao().insert(
             PodcastEntity(feedUrl = server.url("/p1.xml").toString(), title = "P1", description = "")
         )
         db.podcastDao().insert(
             PodcastEntity(feedUrl = server.url("/p2.xml").toString(), title = "P2", description = "")
         )
-        val firstAttempt = CountDownLatch(1)
+        val p1Requested = CountDownLatch(1)
+        val p2FirstAttempt = CountDownLatch(1)
+        val p2Attempts = AtomicInteger(0)
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                firstAttempt.countDown()
-                return MockResponse().setResponseCode(500).setBody("temporary error")
+                return when (request.requestUrl?.encodedPath) {
+                    "/p1.xml" -> {
+                        p1Requested.countDown()
+                        rssResponse("P1 updated", "p1-ep")
+                    }
+                    "/p2.xml" -> {
+                        if (p2Attempts.incrementAndGet() == 1) {
+                            p2FirstAttempt.countDown()
+                            MockResponse().setResponseCode(500).setBody("temporary error")
+                        } else {
+                            // Succeeds on retry so without cancellation refreshAllPodcasts writes lastRefreshTime.
+                            rssResponse("P2 recovered", "p2-ep")
+                        }
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
             }
         }
 
@@ -262,12 +281,117 @@ class PodcastRepositoryCancellationTest {
             }
         }
 
-        assertTrue("Expected refreshAll request", firstAttempt.await(5, TimeUnit.SECONDS))
+        assertTrue("Expected /p1.xml request", p1Requested.await(5, TimeUnit.SECONDS))
+        assertTrue("Expected /p2.xml initial 500 request", p2FirstAttempt.await(5, TimeUnit.SECONDS))
         delay(100)
         withTimeout(3000) { job.cancelAndJoin() }
 
         assertCancelledOutcome(outcome.get())
+        assertEquals(1, p2Attempts.get())
         assertTrue(settings.lastRefreshWrites.isEmpty())
+    }
+
+    @Test
+    fun refreshAllPodcasts_sameTransient500Then200WithoutCancellation_writesTimestampOnce() = runBlocking {
+        db.podcastDao().insert(
+            PodcastEntity(feedUrl = server.url("/p1.xml").toString(), title = "P1", description = "")
+        )
+        db.podcastDao().insert(
+            PodcastEntity(feedUrl = server.url("/p2.xml").toString(), title = "P2", description = "")
+        )
+        val p2Attempts = AtomicInteger(0)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.requestUrl?.encodedPath) {
+                    "/p1.xml" -> rssResponse("P1 updated", "p1-ep")
+                    "/p2.xml" -> {
+                        if (p2Attempts.incrementAndGet() == 1) {
+                            MockResponse().setResponseCode(500).setBody("temporary error")
+                        } else {
+                            rssResponse("P2 recovered", "p2-ep")
+                        }
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val result = repository.refreshAllPodcasts()
+
+        assertTrue("Expected refreshAllPodcasts to succeed on retry, got $result", result.isSuccess)
+        assertEquals(2, p2Attempts.get())
+        assertEquals(1, settings.lastRefreshWrites.size)
+    }
+
+    @Test
+    fun refreshPodcast_cancelledDuringSlowBodyRead_cancelsCallPromptlyWithoutRetry() = runBlocking {
+        val podcastId = db.podcastDao().insert(
+            PodcastEntity(
+                feedUrl = server.url("/slow-body.xml").toString(),
+                title = "Slow body feed",
+                description = "Desc",
+                lastRefreshedAt = 9012L
+            )
+        )
+        val slowBody = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
+            "<rss version=\"2.0\"><channel><title>Slow</title>" +
+            "<!-- " + "x".repeat(4096) + " -->" +
+            "<item><guid>slow-ep</guid><title>Ep</title>" +
+            "<enclosure url=\"https://audio.example/slow.mp3\" type=\"audio/mpeg\" />" +
+            "</item></channel></rss>"
+        val requestStarted = CountDownLatch(1)
+        val requests = AtomicInteger(0)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requests.incrementAndGet()
+                requestStarted.countDown()
+                // Headers arrive immediately; body trickles slowly so RssFeedParser.parse blocks
+                // on OkHttp's Dispatcher thread until call.cancel() aborts the socket stream.
+                return MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/rss+xml")
+                    .setBody(slowBody)
+                    .throttleBody(16, 400, TimeUnit.MILLISECONDS)
+            }
+        }
+
+        val outcome = AtomicReference<Any?>()
+        val job = launch(Dispatchers.IO) {
+            try {
+                outcome.set(repository.refreshPodcast(podcastId))
+            } catch (t: Throwable) {
+                outcome.set(t)
+            }
+        }
+
+        try {
+            assertTrue("Expected slow-body HTTP request to start", requestStarted.await(5, TimeUnit.SECONDS))
+            // Allow 200 OK headers to arrive so onResponse/RssFeedParser.parse is actively reading body bytes.
+            delay(250)
+            val dispatcher = clientFactory.createClient().dispatcher
+            assertEquals(
+                "Expected body-reading OkHttp call to still be active before cancellation",
+                1,
+                dispatcher.runningCallsCount()
+            )
+
+            withTimeout(3000) { job.cancelAndJoin() }
+
+            val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (dispatcher.runningCallsCount() > 0 && System.nanoTime() < deadlineNs) {
+                delay(20)
+            }
+            assertEquals(
+                "Expected slow-body OkHttp call to abort promptly after cancellation",
+                0,
+                dispatcher.runningCallsCount()
+            )
+            assertCancelledOutcome(outcome.get())
+            assertEquals(1, requests.get())
+            assertEquals(9012L, db.podcastDao().getPodcastById(podcastId)?.lastRefreshedAt)
+        } finally {
+            job.cancel()
+        }
     }
 
     @Test
