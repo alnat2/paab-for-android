@@ -121,6 +121,8 @@ class PodcastRepository @Inject constructor(
             }
             episodeDao.insertEpisodes(episodeEntities)
             Result.success(savedPodcast)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -178,6 +180,8 @@ class PodcastRepository @Inject constructor(
                 episodeDao.insertEpisodes(newEpisodes)
             }
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -323,6 +327,8 @@ class PodcastRepository @Inject constructor(
                     alreadyAdded = alreadyAdded
                 )
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
