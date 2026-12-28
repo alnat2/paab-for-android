@@ -6,7 +6,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.paab.app.PaabApplication
 import com.paab.app.data.local.preferences.AppSettings
 import com.paab.app.data.local.preferences.ProxyServerConfig
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
@@ -35,19 +34,26 @@ import java.util.concurrent.atomic.AtomicReference
 @RunWith(AndroidJUnit4::class)
 class ProxyHttpClientFactoryAuthenticatorTest {
 
+    private lateinit var appFactory: ProxyHttpClientFactory
     private lateinit var factory: ProxyHttpClientFactory
-    private lateinit var previousSettings: AppSettings
 
     @Before
-    fun setUp() = runBlocking {
-        val app = ApplicationProvider.getApplicationContext<PaabApplication>()
-        factory = app.proxyHttpClientFactory
-        previousSettings = app.appSettingsDataStore.settingsFlow.first()
+    fun setUp() {
+        appFactory = ApplicationProvider.getApplicationContext<PaabApplication>().proxyHttpClientFactory
+        // Use a dedicated instance so prior tests that constructed ProxyHttpClientFactory()
+        // cannot hijack the global Authenticator away from this test.
+        factory = ProxyHttpClientFactory()
     }
 
     @After
     fun tearDown() {
-        factory.updateProxy(previousSettings)
+        if (::factory.isInitialized) {
+            factory.updateProxy(AppSettings(isProxyEnabled = false))
+        }
+        // Restore the Hilt singleton's Authenticator for subsequent tests in the same process.
+        if (::appFactory.isInitialized) {
+            appFactory.installAsDefaultAuthenticator()
+        }
     }
 
     @Test
@@ -407,6 +413,9 @@ class ProxyHttpClientFactoryAuthenticatorTest {
         } catch (e: Exception) {
             observedChallenge.set(e.toString())
         } finally {
+            // Close the listening socket immediately after the first handshake so any subsequent
+            // fallback endpoints in executeIpGeoLookup fail fast with ECONNREFUSED instead of timing out.
+            runCatching { socksServer.close() }
             authCompleted.countDown()
         }
     }

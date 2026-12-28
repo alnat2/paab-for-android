@@ -26,6 +26,10 @@ class ProxyHttpClientFactory @Inject constructor() {
     private val currentSettings = AtomicReference<AppSettings>(AppSettings())
 
     init {
+        installAsDefaultAuthenticator()
+    }
+
+    internal fun installAsDefaultAuthenticator() {
         Authenticator.setDefault(object : Authenticator() {
             override fun getPasswordAuthentication(): PasswordAuthentication? {
                 return resolveSocksProxyAuthentication(
