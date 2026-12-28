@@ -44,6 +44,7 @@ class PodcastRepositoryCancellationTest {
     private lateinit var server: MockWebServer
     private lateinit var directory: File
     private lateinit var settings: RecordingSettingsStore
+    private lateinit var clientFactory: ProxyHttpClientFactory
     private lateinit var repository: PodcastRepository
 
     @Before
@@ -55,7 +56,7 @@ class PodcastRepositoryCancellationTest {
             .build()
         server = MockWebServer().apply { start() }
         settings = RecordingSettingsStore()
-        val clientFactory = ProxyHttpClientFactory().apply {
+        clientFactory = ProxyHttpClientFactory().apply {
             updateProxy(AppSettings(isProxyEnabled = false))
         }
         val wrappedContext = object : ContextWrapper(context) {
@@ -267,6 +268,91 @@ class PodcastRepositoryCancellationTest {
 
         assertCancelledOutcome(outcome.get())
         assertTrue(settings.lastRefreshWrites.isEmpty())
+    }
+
+    @Test
+    fun refreshPodcast_cancelledDuringInFlightHttpRequest_cancelsCallPromptlyWithoutRetry() = runBlocking {
+        val podcastId = db.podcastDao().insert(
+            PodcastEntity(
+                feedUrl = server.url("/stalled.xml").toString(),
+                title = "Stalled feed",
+                description = "Desc",
+                lastRefreshedAt = 5678L
+            )
+        )
+        val requestStarted = CountDownLatch(1)
+        val releaseServer = CountDownLatch(1)
+        val requests = AtomicInteger(0)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requests.incrementAndGet()
+                requestStarted.countDown()
+                releaseServer.await(15, TimeUnit.SECONDS)
+                return rssResponse("Stalled feed updated", "stalled-ep")
+            }
+        }
+
+        val outcome = AtomicReference<Any?>()
+        val job = launch(Dispatchers.IO) {
+            try {
+                outcome.set(repository.refreshPodcast(podcastId))
+            } catch (t: Throwable) {
+                outcome.set(t)
+            }
+        }
+
+        try {
+            assertTrue("Expected stalled HTTP request to start", requestStarted.await(5, TimeUnit.SECONDS))
+            withTimeout(3000) { job.cancelAndJoin() }
+
+            // Verify OkHttp Call itself was cancelled while the server is still stalled
+            // (not left orphaned until the 25s callTimeout expires).
+            val dispatcher = clientFactory.createClient().dispatcher
+            val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (dispatcher.runningCallsCount() > 0 && System.nanoTime() < deadlineNs) {
+                delay(20)
+            }
+            assertEquals(
+                "Expected OkHttp call to be cancelled promptly",
+                0,
+                dispatcher.runningCallsCount()
+            )
+            assertCancelledOutcome(outcome.get())
+            assertEquals(1, requests.get())
+            assertEquals(5678L, db.podcastDao().getPodcastById(podcastId)?.lastRefreshedAt)
+        } finally {
+            releaseServer.countDown()
+        }
+    }
+
+    @Test
+    fun refreshPodcast_transient500Then200_retriesAndUpdatesPodcast() = runBlocking {
+        val podcastId = db.podcastDao().insert(
+            PodcastEntity(
+                feedUrl = server.url("/flaky.xml").toString(),
+                title = "Old title",
+                description = "Desc"
+            )
+        )
+        val requests = AtomicInteger(0)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return if (requests.incrementAndGet() == 1) {
+                    MockResponse().setResponseCode(500).setBody("temporary error")
+                } else {
+                    rssResponse("Recovered title", "recovered-ep")
+                }
+            }
+        }
+
+        val result = repository.refreshPodcast(podcastId)
+
+        assertTrue("Expected retry to succeed, got $result", result.isSuccess)
+        assertEquals(2, requests.get())
+        assertEquals("Recovered title", db.podcastDao().getPodcastById(podcastId)?.title)
+        assertTrue(
+            db.episodeDao().getEpisodesByPodcastId(podcastId).any { it.guid == "recovered-ep" }
+        )
     }
 
     private fun assertCancelledOutcome(outcome: Any?) {

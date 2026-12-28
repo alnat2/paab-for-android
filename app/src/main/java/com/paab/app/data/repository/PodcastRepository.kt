@@ -18,11 +18,15 @@ import com.paab.app.playback.SmartListeningManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -368,9 +372,10 @@ class PodcastRepository @Inject constructor(
 
         for (attempt in 1..maxAttempts) {
             try {
-                return client.newCall(request).execute().use { response ->
+                currentCoroutineContext().ensureActive()
+                val parsedFeed = client.newCall(request).executeCancellable { response ->
                     if (response.code == 304) {
-                        return null
+                        return@executeCancellable null
                     }
                     if (!response.isSuccessful) {
                         if (response.code == 429 || response.code in 500..599) {
@@ -381,15 +386,22 @@ class PodcastRepository @Inject constructor(
                     val httpCacheTag = response.header("ETag") ?: response.header("Last-Modified")
                     val body = response.body?.byteStream() ?: throw IllegalStateException("Empty response body")
                     val parsed = RssFeedParser.parse(body.buffered())
-                    return if (parsed.lastBuildDate.isBlank() && !httpCacheTag.isNullOrBlank()) {
+                    if (parsed.lastBuildDate.isBlank() && !httpCacheTag.isNullOrBlank()) {
                         parsed.copy(lastBuildDate = httpCacheTag)
                     } else {
                         parsed
                     }
                 }
+                currentCoroutineContext().ensureActive()
+                return parsedFeed
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                // Convert any cancellation-triggered IOException into CancellationException
+                // so we never sleep or retry after cancellation.
+                currentCoroutineContext().ensureActive()
                 lastException = e
-                val isTransientNetworkError = e is java.io.IOException && e !is IllegalStateException
+                val isTransientNetworkError = e is java.io.IOException
                 if (isTransientNetworkError && attempt < maxAttempts) {
                     kotlinx.coroutines.delay(attempt * 500L)
                     continue
@@ -398,6 +410,46 @@ class PodcastRepository @Inject constructor(
             }
         }
         throw lastException ?: IllegalStateException("Failed to fetch feed after $maxAttempts attempts")
+    }
+
+    private suspend fun okhttp3.Call.executeCancellable(
+        parseResponse: (okhttp3.Response) -> ParsedPodcastFeed?
+    ): ParsedPodcastFeed? = suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { cancel() }
+        if (!continuation.isActive) return@suspendCancellableCoroutine
+        try {
+            enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(e)
+                    }
+                }
+
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    try {
+                        val parsed = response.use {
+                            if (!continuation.isActive) return@use null
+                            parseResponse(it)
+                        }
+                        if (continuation.isActive) {
+                            continuation.resume(parsed)
+                        }
+                    } catch (t: Throwable) {
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(t)
+                        } else if (t is Error) {
+                            throw t
+                        }
+                    }
+                }
+            })
+        } catch (t: Throwable) {
+            if (continuation.isActive) {
+                continuation.resumeWithException(t)
+            } else if (t is Error) {
+                throw t
+            }
+        }
     }
 
     data class OpmlImportSummary(
