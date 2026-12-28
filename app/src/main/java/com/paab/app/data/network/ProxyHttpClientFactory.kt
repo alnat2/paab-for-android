@@ -6,6 +6,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import java.net.Authenticator
 import java.net.InetAddress
@@ -100,6 +102,88 @@ class ProxyHttpClientFactory @Inject constructor() {
     }
 
     companion object {
+        private data class EndpointKey(val host: String, val port: Int)
+        private class ScopedSocksCredential(
+            val token: Any,
+            val username: String,
+            val password: String
+        )
+
+        private class EndpointMutexEntry(
+            val mutex: Mutex = Mutex(),
+            var activeUsers: Int = 0
+        )
+
+        private val scopedProbeLock = Any()
+        private val scopedProbeCredentials = mutableMapOf<EndpointKey, MutableList<ScopedSocksCredential>>()
+        private val scopedProbeMutexes = mutableMapOf<EndpointKey, EndpointMutexEntry>()
+
+        internal fun registerScopedSocksProxyCredentials(
+            host: String,
+            port: Int,
+            username: String,
+            password: String
+        ): AutoCloseable {
+            val normalizedHost = normalizeHostForComparison(host).lowercase(Locale.ROOT)
+            if (normalizedHost.isBlank() || port !in 1..65535) {
+                return AutoCloseable {}
+            }
+            val key = EndpointKey(normalizedHost, port)
+            val entry = ScopedSocksCredential(
+                token = Any(),
+                username = username.trim(),
+                password = password
+            )
+            synchronized(scopedProbeLock) {
+                scopedProbeCredentials.getOrPut(key) { mutableListOf() }.add(entry)
+            }
+            return AutoCloseable {
+                synchronized(scopedProbeLock) {
+                    val entries = scopedProbeCredentials[key] ?: return@synchronized
+                    entries.removeAll { it.token === entry.token }
+                    if (entries.isEmpty()) {
+                        scopedProbeCredentials.remove(key)
+                    }
+                }
+            }
+        }
+
+        internal suspend fun <T> withScopedSocksProxyCredentials(
+            host: String,
+            port: Int,
+            username: String,
+            password: String,
+            block: suspend () -> T
+        ): T {
+            val normalizedHost = normalizeHostForComparison(host).lowercase(Locale.ROOT)
+            if (normalizedHost.isBlank() || port !in 1..65535) {
+                return block()
+            }
+            val key = EndpointKey(normalizedHost, port)
+            // Serialize overlapping probes targeting the exact same (host, port) so concurrent
+            // checkProxy() calls cannot leak credentials into each other.
+            val mutexEntry = synchronized(scopedProbeLock) {
+                scopedProbeMutexes.getOrPut(key) { EndpointMutexEntry() }.also { it.activeUsers++ }
+            }
+            return try {
+                mutexEntry.mutex.withLock {
+                    val registration = registerScopedSocksProxyCredentials(host, port, username, password)
+                    try {
+                        block()
+                    } finally {
+                        registration.close()
+                    }
+                }
+            } finally {
+                synchronized(scopedProbeLock) {
+                    mutexEntry.activeUsers--
+                    if (mutexEntry.activeUsers == 0) {
+                        scopedProbeMutexes.remove(key, mutexEntry)
+                    }
+                }
+            }
+        }
+
         internal fun resolveSocksProxyAuthentication(
             settings: AppSettings?,
             requestorType: Authenticator.RequestorType?,
@@ -108,37 +192,59 @@ class ProxyHttpClientFactory @Inject constructor() {
             requestingSite: InetAddress?,
             requestingPort: Int
         ): PasswordAuthentication? {
-            if (settings == null || !settings.isProxyEnabled) return null
-            val configuredType = settings.proxyType.trim().uppercase(Locale.ROOT)
-            if (configuredType != "SOCKS" && configuredType != "SOCKS5") return null
-
             // Note: Android's SocksSocketImpl calls the 6-arg requestPasswordAuthentication overload,
             // which sets requestorType = RequestorType.SERVER (not PROXY), with requestingProtocol = "SOCKS5".
-            // Scoping strictly by SOCKS protocol + active proxy host/port protects unrelated HTTP 401/407 challenges.
+            // Scoping strictly by SOCKS protocol + host/port protects unrelated HTTP 401/407 challenges.
             if (requestorType != Authenticator.RequestorType.PROXY &&
                 requestorType != Authenticator.RequestorType.SERVER
             ) return null
 
             val protocol = requestingProtocol?.trim()?.uppercase(Locale.ROOT)
             if (protocol != "SOCKS" && protocol != "SOCKS5") return null
-
-            val active = settings.activeProxyServer
-            val configuredHost = normalizeHostForComparison(active?.host ?: settings.proxyHost)
-            val configuredPort = active?.port ?: settings.proxyPort
-            val user = active?.username ?: settings.proxyUsername
-            val pass = active?.password ?: settings.proxyPassword
-            if (configuredHost.isBlank() || configuredPort !in 1..65535 || user.isBlank()) return null
-            if (requestingPort != configuredPort) return null
+            if (requestingPort !in 1..65535) return null
 
             // Check only non-blocking address fields to avoid reverse DNS lookups inside Authenticator.
             val reqHost = normalizeHostForComparison(requestingHost)
             val reqSiteAddress = normalizeHostForComparison(requestingSite?.hostAddress)
+
+            // Prefer scoped per-probe credentials (e.g. ProxyHealthService.checkProxy) so inactive
+            // SOCKS5 servers can authenticate with their own creds and blank-auth probes on the active
+            // endpoint never inherit the active server's credentials.
+            val scopedMatch = synchronized(scopedProbeLock) {
+                lookupScopedEntry(reqHost, requestingPort)
+                    ?: lookupScopedEntry(reqSiteAddress, requestingPort)
+            }
+            if (scopedMatch != null) {
+                return if (scopedMatch.username.isNotBlank()) {
+                    PasswordAuthentication(scopedMatch.username, scopedMatch.password.toCharArray())
+                } else {
+                    null
+                }
+            }
+
+            if (settings == null || !settings.isProxyEnabled) return null
+            val configuredType = settings.proxyType.trim().uppercase(Locale.ROOT)
+            if (configuredType != "SOCKS" && configuredType != "SOCKS5") return null
+
+            val active = settings.activeProxyServer
+            val configuredHost = normalizeHostForComparison(active?.host ?: settings.proxyHost)
+            val configuredPort = active?.port ?: settings.proxyPort
+            val user = (active?.username ?: settings.proxyUsername).trim()
+            val pass = active?.password ?: settings.proxyPassword
+            if (configuredHost.isBlank() || configuredPort !in 1..65535 || user.isBlank()) return null
+            if (requestingPort != configuredPort) return null
+
             val hostMatches =
                 reqHost.equals(configuredHost, ignoreCase = true) ||
                     reqSiteAddress.equals(configuredHost, ignoreCase = true)
             if (!hostMatches) return null
 
             return PasswordAuthentication(user, pass.toCharArray())
+        }
+
+        private fun lookupScopedEntry(normalizedHost: String, port: Int): ScopedSocksCredential? {
+            if (normalizedHost.isBlank()) return null
+            return scopedProbeCredentials[EndpointKey(normalizedHost.lowercase(Locale.ROOT), port)]?.lastOrNull()
         }
 
         private fun normalizeHostForComparison(host: String?): String =

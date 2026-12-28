@@ -1,15 +1,23 @@
 package com.paab.app.data.network
 
+import android.content.ContextWrapper
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.paab.app.PaabApplication
 import com.paab.app.data.local.preferences.AppSettings
+import com.paab.app.data.local.preferences.ProxyServerConfig
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.DataInputStream
@@ -27,11 +35,19 @@ import java.util.concurrent.atomic.AtomicReference
 @RunWith(AndroidJUnit4::class)
 class ProxyHttpClientFactoryAuthenticatorTest {
 
-    private val factory = ProxyHttpClientFactory()
+    private lateinit var factory: ProxyHttpClientFactory
+    private lateinit var previousSettings: AppSettings
+
+    @Before
+    fun setUp() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<PaabApplication>()
+        factory = app.proxyHttpClientFactory
+        previousSettings = app.appSettingsDataStore.settingsFlow.first()
+    }
 
     @After
     fun tearDown() {
-        factory.updateProxy(AppSettings(isProxyEnabled = false))
+        factory.updateProxy(previousSettings)
     }
 
     @Test
@@ -141,6 +157,158 @@ class ProxyHttpClientFactoryAuthenticatorTest {
         verifySocks5Handshake(configuredHost = "localhost")
     }
 
+    @Test
+    fun proxyHealthService_inactiveAuthenticatedSocks5Proxy_receivesProbeCredentialsAndCleansUp() = runBlocking {
+        val socksServer = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        socksServer.soTimeout = 5000
+        val probePort = socksServer.localPort
+        val receivedCredentials = AtomicReference<String?>(null)
+        val observedChallenge = AtomicReference<String?>(null)
+        val authCompleted = CountDownLatch(1)
+        val executor = Executors.newSingleThreadExecutor()
+
+        try {
+            executor.execute {
+                runSocks5Stub(socksServer, receivedCredentials, observedChallenge, authCompleted)
+            }
+
+            // Global active proxy points to a DIFFERENT endpoint with different credentials.
+            factory.updateProxy(
+                AppSettings(
+                    isProxyEnabled = true,
+                    proxyType = "SOCKS5",
+                    proxyHost = "127.0.0.1",
+                    proxyPort = if (probePort == 1080) 1081 else 1080,
+                    proxyUsername = "active-user",
+                    proxyPassword = "active-password"
+                )
+            )
+            val activePort = if (probePort == 1080) 1081 else 1080
+
+            val healthService = object : ProxyHealthService(ContextWrapper(null)) {
+                override fun isDeviceOnline(): Boolean = true
+            }
+            val inactiveServer = ProxyServerConfig(
+                name = "Inactive Probe",
+                host = "127.0.0.1",
+                port = probePort,
+                username = "  probe-user  ",
+                password = "probe-password"
+            )
+
+            // checkProxy connects to the local SOCKS5 stub, authenticates, then gets connection refused (0x05).
+            val checkResult = healthService.checkProxy(inactiveServer)
+            assertTrue("Expected ProxyFailed after stub connection refused, got $checkResult", checkResult is ProxyCheckResult.ProxyFailed)
+
+            assertTrue(
+                "Inactive SOCKS5 probe handshake did not complete: ${observedChallenge.get()}",
+                authCompleted.await(5, TimeUnit.SECONDS)
+            )
+            assertEquals(
+                "Expected ProxyHealthService probe to send its own trimmed SOCKS5 credentials (detail=${observedChallenge.get()})",
+                "probe-user:probe-password",
+                receivedCredentials.get()
+            )
+
+            // After probe completes, scoped credentials must be cleaned up...
+            val afterProbe = Authenticator.requestPasswordAuthentication(
+                "127.0.0.1",
+                InetAddress.getByName("127.0.0.1"),
+                probePort,
+                "SOCKS5",
+                "",
+                "",
+                null,
+                Authenticator.RequestorType.SERVER
+            )
+            assertNull("Scoped probe credentials must be cleared after checkProxy finishes", afterProbe)
+
+            // ...while the active proxy keeps receiving its own credentials.
+            val activeAuth = Authenticator.requestPasswordAuthentication(
+                "127.0.0.1",
+                InetAddress.getByName("127.0.0.1"),
+                activePort,
+                "SOCKS5",
+                "",
+                "",
+                null,
+                Authenticator.RequestorType.SERVER
+            )
+            assertNotNull(activeAuth)
+            assertEquals("active-user", activeAuth?.userName)
+            assertEquals("active-password", String(activeAuth!!.password))
+        } finally {
+            socksServer.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun scopedBlankAuthProbeOnActiveEndpoint_doesNotLeakActiveCredentials() = runBlocking {
+        val socksServer = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        socksServer.soTimeout = 5000
+        val port = socksServer.localPort
+        val receivedCredentials = AtomicReference<String?>(null)
+        val observedChallenge = AtomicReference<String?>(null)
+        val authCompleted = CountDownLatch(1)
+        val executor = Executors.newSingleThreadExecutor()
+
+        try {
+            executor.execute {
+                runSocks5Stub(socksServer, receivedCredentials, observedChallenge, authCompleted)
+            }
+            factory.updateProxy(
+                AppSettings(
+                    isProxyEnabled = true,
+                    proxyType = "SOCKS5",
+                    proxyHost = "127.0.0.1",
+                    proxyPort = port,
+                    proxyUsername = "active-user",
+                    proxyPassword = "active-password"
+                )
+            )
+
+            val healthService = object : ProxyHealthService(ContextWrapper(null)) {
+                override fun isDeviceOnline(): Boolean = true
+            }
+            val blankAuthCandidate = ProxyServerConfig(
+                name = "Blank Auth Probe",
+                host = "127.0.0.1",
+                port = port,
+                username = "",
+                password = ""
+            )
+
+            val result = healthService.checkProxy(blankAuthCandidate)
+            assertTrue("Expected ProxyFailed, got $result", result is ProxyCheckResult.ProxyFailed)
+            assertTrue(
+                "Blank-auth probe handshake did not complete: ${observedChallenge.get()}",
+                authCompleted.await(5, TimeUnit.SECONDS)
+            )
+            assertNotEquals(
+                "Blank-auth probe on active endpoint must never leak active credentials",
+                "active-user:active-password",
+                receivedCredentials.get()
+            )
+
+            val afterProbe = Authenticator.requestPasswordAuthentication(
+                "127.0.0.1",
+                InetAddress.getByName("127.0.0.1"),
+                port,
+                "SOCKS5",
+                "",
+                "",
+                null,
+                Authenticator.RequestorType.SERVER
+            )
+            assertNotNull(afterProbe)
+            assertEquals("active-user", afterProbe?.userName)
+        } finally {
+            socksServer.close()
+            executor.shutdownNow()
+        }
+    }
+
     private fun verifySocks5Handshake(configuredHost: String) {
         val socksServer = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
         socksServer.soTimeout = 5000
@@ -152,60 +320,7 @@ class ProxyHttpClientFactoryAuthenticatorTest {
 
         try {
             executor.execute {
-                try {
-                    socksServer.accept().use { socket ->
-                        socket.soTimeout = 5000
-                        val input = DataInputStream(socket.getInputStream())
-                        val output = DataOutputStream(socket.getOutputStream())
-
-                        // Greeting: VER=5, NMETHODS, METHODS...
-                        val ver = input.readUnsignedByte()
-                        val nMethods = input.readUnsignedByte()
-                        val methods = ByteArray(nMethods)
-                        input.readFully(methods)
-                        if (ver != 5 || !methods.contains(2.toByte())) {
-                            observedChallenge.set("Unexpected greeting ver=$ver methods=${methods.toList()}")
-                            return@use
-                        }
-                        // Require username/password auth (RFC 1929)
-                        output.write(byteArrayOf(0x05, 0x02))
-                        output.flush()
-
-                        // Auth subnegotiation: VER=1, ULEN, UNAME, PLEN, PASSWD
-                        val authVer = input.readUnsignedByte()
-                        val uLen = input.readUnsignedByte()
-                        val uBytes = ByteArray(uLen)
-                        input.readFully(uBytes)
-                        val pLen = input.readUnsignedByte()
-                        val pBytes = ByteArray(pLen)
-                        input.readFully(pBytes)
-                        if (authVer == 1) {
-                            receivedCredentials.set("${String(uBytes, Charsets.UTF_8)}:${String(pBytes, Charsets.UTF_8)}")
-                        }
-                        // Auth success
-                        output.write(byteArrayOf(0x01, 0x00))
-                        output.flush()
-
-                        // Read CONNECT request header and reply "connection refused" (0x05) so test finishes cleanly.
-                        val reqVer = input.readUnsignedByte()
-                        input.readUnsignedByte() // CMD
-                        input.readUnsignedByte() // RSV
-                        when (input.readUnsignedByte()) { // ATYP
-                            1 -> input.readFully(ByteArray(4))
-                            3 -> input.readFully(ByteArray(input.readUnsignedByte()))
-                            4 -> input.readFully(ByteArray(16))
-                        }
-                        input.readFully(ByteArray(2)) // PORT
-                        if (reqVer == 5) {
-                            output.write(byteArrayOf(0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
-                            output.flush()
-                        }
-                    }
-                } catch (e: Exception) {
-                    observedChallenge.set(e.toString())
-                } finally {
-                    authCompleted.countDown()
-                }
+                runSocks5Stub(socksServer, receivedCredentials, observedChallenge, authCompleted)
             }
 
             factory.updateProxy(
@@ -231,6 +346,68 @@ class ProxyHttpClientFactoryAuthenticatorTest {
         } finally {
             socksServer.close()
             executor.shutdownNow()
+        }
+    }
+
+    private fun runSocks5Stub(
+        socksServer: ServerSocket,
+        receivedCredentials: AtomicReference<String?>,
+        observedChallenge: AtomicReference<String?>,
+        authCompleted: CountDownLatch
+    ) {
+        try {
+            socksServer.accept().use { socket ->
+                socket.soTimeout = 5000
+                val input = DataInputStream(socket.getInputStream())
+                val output = DataOutputStream(socket.getOutputStream())
+
+                // Greeting: VER=5, NMETHODS, METHODS...
+                val ver = input.readUnsignedByte()
+                val nMethods = input.readUnsignedByte()
+                val methods = ByteArray(nMethods)
+                input.readFully(methods)
+                if (ver != 5 || !methods.contains(2.toByte())) {
+                    observedChallenge.set("Unexpected greeting ver=$ver methods=${methods.toList()}")
+                    return@use
+                }
+                // Require username/password auth (RFC 1929)
+                output.write(byteArrayOf(0x05, 0x02))
+                output.flush()
+
+                // Auth subnegotiation: VER=1, ULEN, UNAME, PLEN, PASSWD
+                val authVer = input.readUnsignedByte()
+                val uLen = input.readUnsignedByte()
+                val uBytes = ByteArray(uLen)
+                input.readFully(uBytes)
+                val pLen = input.readUnsignedByte()
+                val pBytes = ByteArray(pLen)
+                input.readFully(pBytes)
+                if (authVer == 1) {
+                    receivedCredentials.set("${String(uBytes, Charsets.UTF_8)}:${String(pBytes, Charsets.UTF_8)}")
+                }
+                // Auth success
+                output.write(byteArrayOf(0x01, 0x00))
+                output.flush()
+
+                // Read CONNECT request header and reply "connection refused" (0x05) so test finishes cleanly.
+                val reqVer = input.readUnsignedByte()
+                input.readUnsignedByte() // CMD
+                input.readUnsignedByte() // RSV
+                when (input.readUnsignedByte()) { // ATYP
+                    1 -> input.readFully(ByteArray(4))
+                    3 -> input.readFully(ByteArray(input.readUnsignedByte()))
+                    4 -> input.readFully(ByteArray(16))
+                }
+                input.readFully(ByteArray(2)) // PORT
+                if (reqVer == 5) {
+                    output.write(byteArrayOf(0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
+                    output.flush()
+                }
+            }
+        } catch (e: Exception) {
+            observedChallenge.set(e.toString())
+        } finally {
+            authCompleted.countDown()
         }
     }
 }

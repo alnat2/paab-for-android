@@ -7,7 +7,6 @@ import com.paab.app.data.local.preferences.ProxyServerConfig
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.Credentials
 import okhttp3.OkHttpClient
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -42,26 +41,25 @@ open class ProxyHealthService @Inject constructor(
             InetSocketAddress.createUnresolved(server.host.trim(), server.port)
         )
 
-        val clientBuilder = OkHttpClient.Builder()
+        val testClient = OkHttpClient.Builder()
             .proxy(proxy)
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(6, TimeUnit.SECONDS)
             .callTimeout(8, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
+            .build()
 
-        if (server.username.isNotBlank()) {
-            clientBuilder.proxyAuthenticator { _, response ->
-                val credential = Credentials.basic(server.username.trim(), server.password)
-                response.request.newBuilder()
-                    .header("Proxy-Authorization", credential)
-                    .build()
-            }
+        // SOCKS5 auth uses the JVM default Authenticator rather than OkHttp's HTTP 407 proxyAuthenticator.
+        // Scope this candidate server's credentials only for the duration of the probe.
+        val probeResult = ProxyHttpClientFactory.withScopedSocksProxyCredentials(
+            host = server.host,
+            port = server.port,
+            username = server.username,
+            password = server.password
+        ) {
+            executeIpGeoLookup(testClient)
         }
-
-        val testClient = clientBuilder.build()
-
-        val probeResult = executeIpGeoLookup(testClient)
 
         probeResult.fold(
             onSuccess = { (ip, geo) -> ProxyCheckResult.Success(ip, geo) },
