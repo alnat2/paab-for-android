@@ -8,7 +8,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.net.Authenticator
+import java.net.InetAddress
 import java.net.PasswordAuthentication
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
@@ -24,16 +26,14 @@ class ProxyHttpClientFactory @Inject constructor() {
     init {
         Authenticator.setDefault(object : Authenticator() {
             override fun getPasswordAuthentication(): PasswordAuthentication? {
-                val s = currentSettings.get() ?: return null
-                if (s.isProxyEnabled) {
-                    val active = s.activeProxyServer
-                    val user = active?.username ?: s.proxyUsername
-                    val pass = active?.password ?: s.proxyPassword
-                    if (user.isNotBlank()) {
-                        return PasswordAuthentication(user, pass.toCharArray())
-                    }
-                }
-                return null
+                return resolveSocksProxyAuthentication(
+                    settings = currentSettings.get(),
+                    requestorType = requestorType,
+                    requestingProtocol = requestingProtocol,
+                    requestingHost = requestingHost,
+                    requestingSite = requestingSite,
+                    requestingPort = requestingPort
+                )
             }
         })
     }
@@ -100,6 +100,50 @@ class ProxyHttpClientFactory @Inject constructor() {
     }
 
     companion object {
+        internal fun resolveSocksProxyAuthentication(
+            settings: AppSettings?,
+            requestorType: Authenticator.RequestorType?,
+            requestingProtocol: String?,
+            requestingHost: String?,
+            requestingSite: InetAddress?,
+            requestingPort: Int
+        ): PasswordAuthentication? {
+            if (settings == null || !settings.isProxyEnabled) return null
+            val configuredType = settings.proxyType.trim().uppercase(Locale.ROOT)
+            if (configuredType != "SOCKS" && configuredType != "SOCKS5") return null
+
+            // Note: Android's SocksSocketImpl calls the 6-arg requestPasswordAuthentication overload,
+            // which sets requestorType = RequestorType.SERVER (not PROXY), with requestingProtocol = "SOCKS5".
+            // Scoping strictly by SOCKS protocol + active proxy host/port protects unrelated HTTP 401/407 challenges.
+            if (requestorType != Authenticator.RequestorType.PROXY &&
+                requestorType != Authenticator.RequestorType.SERVER
+            ) return null
+
+            val protocol = requestingProtocol?.trim()?.uppercase(Locale.ROOT)
+            if (protocol != "SOCKS" && protocol != "SOCKS5") return null
+
+            val active = settings.activeProxyServer
+            val configuredHost = normalizeHostForComparison(active?.host ?: settings.proxyHost)
+            val configuredPort = active?.port ?: settings.proxyPort
+            val user = active?.username ?: settings.proxyUsername
+            val pass = active?.password ?: settings.proxyPassword
+            if (configuredHost.isBlank() || configuredPort !in 1..65535 || user.isBlank()) return null
+            if (requestingPort != configuredPort) return null
+
+            // Check only non-blocking address fields to avoid reverse DNS lookups inside Authenticator.
+            val reqHost = normalizeHostForComparison(requestingHost)
+            val reqSiteAddress = normalizeHostForComparison(requestingSite?.hostAddress)
+            val hostMatches =
+                reqHost.equals(configuredHost, ignoreCase = true) ||
+                    reqSiteAddress.equals(configuredHost, ignoreCase = true)
+            if (!hostMatches) return null
+
+            return PasswordAuthentication(user, pass.toCharArray())
+        }
+
+        private fun normalizeHostForComparison(host: String?): String =
+            host?.trim()?.removePrefix("[")?.removeSuffix("]") ?: ""
+
         fun createDirectOkHttpClient(): OkHttpClient {
             return createOkHttpClient(proxyEnabled = false)
         }
