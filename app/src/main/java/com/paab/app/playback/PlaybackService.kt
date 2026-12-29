@@ -2,6 +2,7 @@ package com.paab.app.playback
 
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.annotation.VisibleForTesting
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -30,7 +31,10 @@ import com.paab.app.data.repository.PlaylistRepository
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -108,11 +112,7 @@ class PlaybackService : MediaSessionService() {
         }
 
         serviceScope.launch {
-            val settings = appSettingsDataStore.settingsFlow.first().also { cachedSettings = it }
-            applyingSettingsSpeed = true
-            player.playbackParameters = PlaybackParameters(settings.playbackSpeed)
-            applyingSettingsSpeed = false
-
+            initialQueueLoadGate?.await()
             loadInitialQueue()
         }
 
@@ -171,6 +171,45 @@ class PlaybackService : MediaSessionService() {
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED))
         }
+
+        @OptIn(UnstableApi::class)
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+            serviceScope.launch {
+                completeResumptionFuture(
+                    mutex = queueReconciliationMutex,
+                    future = future,
+                    resolve = { resolveQueueWindow() },
+                    prepareAndBuild = { resolved ->
+                        val currentTrack = resolved.currentTrack
+                        val currentMediaId = currentTrack.toMediaId()
+                        val wasEnded = player.playbackState == Player.STATE_ENDED
+                        val initialPos = resolveLiveSameItemPositionMs(
+                            expectedMediaId = currentMediaId,
+                            wasEnded = wasEnded
+                        ) ?: currentTrack.initialPositionMs.coerceAtLeast(0L)
+
+                        completedEpisodeTracker.resetMedia(currentMediaId)
+                        if (currentTrack is PlaybackTrack.EpisodeTrack) {
+                            completedEpisodeTracker.reset(currentTrack.episode.id)
+                        }
+                        rememberSignificantPosition(currentMediaId, initialPos)
+                        previousMediaId = currentMediaId
+                        applyTargetSpeed(resolved.targetSpeed)
+
+                        val mediaItems = listOfNotNull(
+                            currentTrack.toMediaItem(),
+                            resolved.nextTrack?.toMediaItem()
+                        )
+                        MediaSession.MediaItemsWithStartPosition(mediaItems, 0, initialPos)
+                    }
+                )
+            }
+            return future
+        }
     }
 
     override fun onDestroy() {
@@ -216,6 +255,78 @@ class PlaybackService : MediaSessionService() {
         reconcileQueueWithDatabase()
     }
 
+    private data class ResolvedQueueWindow(
+        val playableItems: List<PlayableItem>,
+        val settings: AppSettings,
+        val currentTrack: PlaybackTrack,
+        val nextTrack: PlaybackTrack?,
+        val targetSpeed: Float
+    )
+
+    private suspend fun resolveQueueWindow(
+        targetQueueItemId: String? = null,
+        preferredTrackId: Long? = null,
+        preferFirstItem: Boolean = false
+    ): ResolvedQueueWindow? {
+        val playableItems = playlistRepository.getPlayableItems()
+        if (playableItems.isEmpty()) return null
+
+        val settings = appSettingsDataStore.settingsFlow.first().also { cachedSettings = it }
+        val currentMediaQueueId = currentMediaQueueId()
+
+        val effectiveTargetItemId = resolveEffectiveQueueTargetItemId(
+            playableItems = playableItems,
+            targetQueueItemId = targetQueueItemId,
+            preferFirstItem = preferFirstItem,
+            currentMediaQueueId = currentMediaQueueId,
+            activeEpisodeId = settings.activeEpisodeId,
+            activeQueueItemId = settings.activeQueueItemId
+        )
+
+        val window = SlidingWindowResolver.resolveWindow(
+            queue = playableItems,
+            targetQueueItemId = effectiveTargetItemId,
+            preferredTrackId = preferredTrackId,
+            currentMediaQueueId = currentMediaQueueId
+        )
+        val currentTrack = window.current ?: return null
+        val targetSpeed = if (currentTrack.isAudiobook) {
+            settings.audiobookPlaybackSpeed
+        } else {
+            settings.playbackSpeed
+        }
+        return ResolvedQueueWindow(
+            playableItems = playableItems,
+            settings = settings,
+            currentTrack = currentTrack,
+            nextTrack = window.next,
+            targetSpeed = targetSpeed
+        )
+    }
+
+    private fun resolveLiveSameItemPositionMs(
+        expectedMediaId: String,
+        wasEnded: Boolean
+    ): Long? = if (
+        player.currentMediaItem?.mediaId == expectedMediaId &&
+        player.mediaItemCount > 0 &&
+        player.playerError == null &&
+        !wasEnded
+    ) {
+        player.currentPosition.takeIf { it > 0L }
+    } else null
+
+    private fun applyTargetSpeed(targetSpeed: Float) {
+        if (player.playbackParameters.speed != targetSpeed) {
+            applyingSettingsSpeed = true
+            try {
+                player.playbackParameters = PlaybackParameters(targetSpeed)
+            } finally {
+                applyingSettingsSpeed = false
+            }
+        }
+    }
+
     private suspend fun reconcileQueueWithDatabase(
         targetQueueItemId: String? = null,
         preferredTrackId: Long? = null,
@@ -224,36 +335,20 @@ class PlaybackService : MediaSessionService() {
         seekPositionMs: Long? = null
     ) {
         queueReconciliationMutex.withLock {
-            val playableItems = playlistRepository.getPlayableItems()
-            if (playableItems.isEmpty()) {
-                clearPlayer()
-                return@withLock
-            }
-
-            val settings = appSettingsDataStore.settingsFlow.first().also { cachedSettings = it }
-            val currentMediaQueueId = currentMediaQueueId()
-
-            val effectiveTargetItemId = resolveEffectiveQueueTargetItemId(
-                playableItems = playableItems,
+            val resolved = resolveQueueWindow(
                 targetQueueItemId = targetQueueItemId,
-                preferFirstItem = preferFirstItem,
-                currentMediaQueueId = currentMediaQueueId,
-                activeEpisodeId = settings.activeEpisodeId,
-                activeQueueItemId = settings.activeQueueItemId
-            )
-
-            val window = SlidingWindowResolver.resolveWindow(
-                queue = playableItems,
-                targetQueueItemId = effectiveTargetItemId,
                 preferredTrackId = preferredTrackId,
-                currentMediaQueueId = currentMediaQueueId
+                preferFirstItem = preferFirstItem
             )
-
-            val currentTrack = window.current
-            if (currentTrack == null) {
+            if (resolved == null) {
                 clearPlayer()
                 return@withLock
             }
+
+            val playableItems = resolved.playableItems
+            val currentMediaQueueId = currentMediaQueueId()
+            val currentTrack = resolved.currentTrack
+            val nextTrack = resolved.nextTrack
 
             completedEpisodeTracker.resetMedia(currentTrack.toMediaId())
             if (currentTrack is PlaybackTrack.EpisodeTrack) {
@@ -272,13 +367,12 @@ class PlaybackService : MediaSessionService() {
                 }
 
                 // Synchronize index 1 (the 'Next' buffered track in the sliding window)
-                val expectedNext = window.next
                 val currentCount = player.mediaItemCount
-                if (expectedNext != null) {
-                    val nextMediaItem = expectedNext.toMediaItem()
+                if (nextTrack != null) {
+                    val nextMediaItem = nextTrack.toMediaItem()
                     if (currentCount > 1) {
                         val existingNextMediaId = player.getMediaItemAt(1).mediaId
-                        if (existingNextMediaId != expectedNext.toMediaId()) {
+                        if (existingNextMediaId != nextTrack.toMediaId()) {
                             player.replaceMediaItem(1, nextMediaItem)
                         }
                     } else {
@@ -293,25 +387,16 @@ class PlaybackService : MediaSessionService() {
                 }
 
                 // Apply correct speed if track type changed
-                val targetSpeed = if (currentTrack.isAudiobook) settings.audiobookPlaybackSpeed else settings.playbackSpeed
-                if (player.playbackParameters.speed != targetSpeed) {
-                    applyingSettingsSpeed = true
-                    player.playbackParameters = PlaybackParameters(targetSpeed)
-                    applyingSettingsSpeed = false
-                }
+                applyTargetSpeed(resolved.targetSpeed)
                 return@withLock
             }
 
             // Capture pre-prepare state because setMediaItems/prepare transitions STATE_ENDED -> STATE_BUFFERING.
             val wasEnded = player.playbackState == Player.STATE_ENDED
-            val liveSameItemPositionMs = if (
-                currentMediaId == currentTrack.toMediaId() &&
-                player.mediaItemCount > 0 &&
-                player.playerError == null &&
-                !wasEnded
-            ) {
-                player.currentPosition.takeIf { it > 0L }
-            } else null
+            val liveSameItemPositionMs = resolveLiveSameItemPositionMs(
+                expectedMediaId = currentTrack.toMediaId(),
+                wasEnded = wasEnded
+            )
 
             // Rebuild sliding window [Current, Next] in ExoPlayer
             val isCurrentItemStillQueued = isQueueItemPresent(playableItems, currentMediaQueueId)
@@ -330,14 +415,11 @@ class PlaybackService : MediaSessionService() {
             val initialPos = seekPositionMs ?: liveSameItemPositionMs ?: currentTrack.initialPositionMs
             rememberSignificantPosition(currentTrack.toMediaId(), initialPos)
 
-            val mediaItems = listOfNotNull(currentTrack.toMediaItem(), window.next?.toMediaItem())
+            val mediaItems = listOfNotNull(currentTrack.toMediaItem(), nextTrack?.toMediaItem())
             previousMediaId = currentTrack.toMediaId()
             player.setMediaItems(mediaItems, 0, initialPos)
 
-            val targetSpeed = if (currentTrack.isAudiobook) settings.audiobookPlaybackSpeed else settings.playbackSpeed
-            applyingSettingsSpeed = true
-            player.playbackParameters = PlaybackParameters(targetSpeed)
-            applyingSettingsSpeed = false
+            applyTargetSpeed(resolved.targetSpeed)
 
             player.prepare()
             val shouldPlay = shouldAutoPlayAfterQueueRebuild(
@@ -723,6 +805,38 @@ class PlaybackService : MediaSessionService() {
         const val EXTRA_TARGET_ITEM_ID = "com.paab.app.target_item_id"
         const val EXTRA_PREFERRED_TRACK_ID = "com.paab.app.preferred_track_id"
         const val EXTRA_SEEK_POSITION_MS = "com.paab.app.seek_position_ms"
+
+        @VisibleForTesting
+        @Volatile
+        internal var initialQueueLoadGate: CompletableDeferred<Unit>? = null
+    }
+}
+
+/** Executes playback resumption under [mutex] and completes [future] outside the lock. */
+internal suspend fun <T : Any, R : Any> completeResumptionFuture(
+    mutex: Mutex,
+    future: SettableFuture<R>,
+    resolve: suspend () -> T?,
+    prepareAndBuild: (T) -> R
+) {
+    try {
+        val result = mutex.withLock {
+            if (future.isCancelled) return@withLock null
+            val resolved = resolve() ?: return@withLock null
+            if (future.isCancelled) return@withLock null
+            prepareAndBuild(resolved)
+        }
+        if (future.isCancelled) return
+        if (result != null) {
+            future.set(result)
+        } else {
+            future.setException(NoSuchElementException("No playable items in queue"))
+        }
+    } catch (e: CancellationException) {
+        future.cancel(false)
+        throw e
+    } catch (t: Throwable) {
+        future.setException(t)
     }
 }
 
