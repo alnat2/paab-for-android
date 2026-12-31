@@ -5,13 +5,12 @@ import java.time.LocalDate
 import java.time.Month
 import java.time.ZoneId
 import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
 
 object SettingsRefreshTimeFormatter {
 
-    private val legacyWithDateRegex = Regex("""(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?\s+(\d{1,2}):(\d{2})""")
+    private val legacyWithDateRegex = Regex("""(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?\s+(?:at\s+)?(\d{1,2}):(\d{2})""", RegexOption.IGNORE_CASE)
     private val legacyMonthNameRegex = Regex("""(\d{1,2})\s+([A-Za-z]{3})\s+at\s+(\d{1,2}):(\d{2})""")
     private val legacyTimeOnlyRegex = Regex("""(\d{1,2}):(\d{2})""")
 
@@ -50,7 +49,7 @@ object SettingsRefreshTimeFormatter {
             // Not a standard ISO-8601 zoned date time
         }
 
-        // 3. Try parsing legacy "Last refresh today at dd.MM HH:mm" or "dd.MM HH:mm"
+        // 3. Try parsing legacy "Last refresh today at dd.MM HH:mm", "dd.MM HH:mm", or "dd.MM at HH:mm"
         val matchWithDate = legacyWithDateRegex.find(trimmed)
         if (matchWithDate != null) {
             val day = matchWithDate.groupValues[1].toInt()
@@ -140,9 +139,8 @@ object SettingsRefreshTimeFormatter {
         return if (isToday) {
             "Last updated today at $timeStr"
         } else {
-            val day = date.dayOfMonth
-            val monthName = date.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)
-            "Last updated $day $monthName at $timeStr"
+            val dateStr = String.format(Locale.US, "%02d.%02d", date.dayOfMonth, date.monthValue)
+            "Last updated $dateStr at $timeStr"
         }
     }
 }

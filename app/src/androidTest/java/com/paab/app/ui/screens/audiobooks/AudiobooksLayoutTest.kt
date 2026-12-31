@@ -585,4 +585,77 @@ class AudiobooksLayoutTest {
         composeRule.onNodeWithTag("filemanager_item_Chapter 10").assertIsDisplayed()
         composeRule.onNodeWithTag("filemanager_item_Chapter 1").assertDoesNotExist()
     }
+
+    @Test
+    fun chaptersModal_missingCover_showsFallbackArtworkAndTopAlignsHeader() {
+        val tracks = listOf(
+            AudiobookTrackEntity(
+                id = 1L,
+                audiobookId = 10L,
+                title = "01chapter",
+                fileUri = "file:///1.mp3",
+                trackNumber = 1,
+                durationSeconds = 973L
+            )
+        )
+
+        composeRule.setContent {
+            PaabTheme(themeMode = ThemeMode.Dark) {
+                ChaptersModal(
+                    title = "Любовь к трем цукербринам",
+                    author = "пелевин",
+                    coverUri = null,
+                    tracks = tracks,
+                    mode = ChaptersModalMode.FileManager,
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("chapters_modal_fallback_cover", useUnmergedTree = true).assertIsDisplayed()
+
+        val thumbnailBounds = composeRule.onNodeWithTag("chapters_modal_thumbnail", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val headingTextBounds = composeRule.onNodeWithTag("chapters_modal_heading_text", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val closeButtonBounds = composeRule.onNodeWithTag("chapters_modal_close_button", useUnmergedTree = true).getUnclippedBoundsInRoot()
+
+        assertEquals(thumbnailBounds.top.value, headingTextBounds.top.value, 1.5f)
+        assertEquals(thumbnailBounds.top.value, closeButtonBounds.top.value, 1.5f)
+    }
+
+    @Test
+    fun chaptersModal_blankOrInvalidCover_keepsFallbackArtworkDisplayed() {
+        val tracks = listOf(
+            AudiobookTrackEntity(
+                id = 1L,
+                audiobookId = 10L,
+                title = "01chapter",
+                fileUri = "file:///1.mp3",
+                trackNumber = 1,
+                durationSeconds = 973L
+            )
+        )
+        var coverUri by mutableStateOf<String?>("")
+
+        composeRule.setContent {
+            PaabTheme(themeMode = ThemeMode.Dark) {
+                ChaptersModal(
+                    title = "Book",
+                    author = "Author",
+                    coverUri = coverUri,
+                    tracks = tracks,
+                    mode = ChaptersModalMode.FileManager,
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("chapters_modal_fallback_cover", useUnmergedTree = true).assertIsDisplayed()
+
+        composeRule.runOnUiThread {
+            coverUri = "file:///nonexistent_paab_cover_12345.jpg"
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("chapters_modal_fallback_cover", useUnmergedTree = true).assertIsDisplayed()
+    }
 }

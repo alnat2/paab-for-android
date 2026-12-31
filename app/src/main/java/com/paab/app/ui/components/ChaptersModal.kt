@@ -1,5 +1,6 @@
 package com.paab.app.ui.components
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.DragInteraction
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -17,7 +19,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -100,37 +102,50 @@ fun ChaptersModal(
                         Row(
                             modifier = Modifier.weight(1f),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.Top
                         ) {
                             // Thumbnail 64x64, radius 6dp
+                            var imageLoaded by remember(coverUri) { mutableStateOf(false) }
+                            val hasCoverUri = !coverUri.isNullOrBlank()
                             Box(
                                 modifier = Modifier
                                     .size(64.dp)
+                                    .testTag("chapters_modal_thumbnail")
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(MaterialTheme.colorScheme.surfaceVariant)
                                     .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (!coverUri.isNullOrBlank()) {
+                                if (!imageLoaded) {
+                                    Image(
+                                        painter = painterResource(id = R.drawable.audiobook_fallback),
+                                        contentDescription = "$title fallback cover",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .testTag("chapters_modal_fallback_cover")
+                                    )
+                                }
+                                if (hasCoverUri) {
                                     AsyncImage(
                                         model = coverUri,
-                                        contentDescription = null,
+                                        contentDescription = if (imageLoaded) "$title cover" else null,
                                         contentScale = ContentScale.Crop,
-                                        modifier = Modifier.size(64.dp)
-                                    )
-                                } else {
-                                    Icon(
-                                        painter = painterResource(id = R.drawable.ic_huge_audio_book_01),
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(32.dp)
+                                        onLoading = { imageLoaded = false },
+                                        onSuccess = { imageLoaded = true },
+                                        onError = { imageLoaded = false },
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .alpha(if (imageLoaded) 1f else 0f)
                                     )
                                 }
                             }
 
                             // Wrap (Title + Author)
                             Column(
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("chapters_modal_heading_text"),
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Text(
@@ -166,6 +181,7 @@ fun ChaptersModal(
                             iconSize = 24.dp,
                             radius = 10.dp,
                             shadowStyle = FigmaShadowStyle.Sm,
+                            testTag = "chapters_modal_close_button",
                             onClick = onDismiss
                         )
                     }
